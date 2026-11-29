@@ -1,0 +1,285 @@
+package com.mahaveer.examination.service;
+
+import com.mahaveer.examination.entity.*;
+import com.mahaveer.examination.repository.*;
+import com.mahaveer.examination.security.AuthPrincipal;
+import com.mahaveer.examination.dto.PhaseDtos.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+@RequiredArgsConstructor
+public class ExamEngineService {
+
+    private final TestRepository testRepository;
+    private final TestQuestionRepository testQuestionRepository;
+    private final QuestionRepository questionRepository;
+    private final QuestionOptionRepository optionRepository;
+    private final ExamEntitlementRepository entitlementRepository;
+    private final ExamAssignmentRepository assignmentRepository;
+    private final InstituteEnrollmentRepository enrollmentRepository;
+    private final BatchStudentRepository batchStudentRepository;
+    private final TestAttemptRepository attemptRepository;
+    private final StudentAnswerRepository answerRepository;
+    private final AuditLogRepository auditLogRepository;
+
+    public List<Map<String, Object>> listAllTests() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (TestEntity t : testRepository.findAll()) {
+            List<Long> qIds = testQuestionRepository.findByTestIdOrderBySortOrderAsc(t.getId()).stream()
+                    .map(TestQuestionEntity::getQuestionId)
+                    .toList();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", t.getId());
+            row.put("title", t.getTitle());
+            row.put("subtitle", t.getSubtitle());
+            row.put("examCode", t.getExamCode());
+            row.put("category", t.getCategory());
+            row.put("durationMinutes", t.getDurationMinutes());
+            row.put("correctMarks", t.getCorrectMarks());
+            row.put("incorrectMarks", t.getIncorrectMarks());
+            row.put("unattemptedMarks", t.getUnattemptedMarks());
+            row.put("accessScope", t.getAccessScope());
+            row.put("priceInr", t.getPriceInr());
+            row.put("attemptLimit", t.getAttemptLimit());
+            List<Long> assignedBatchIds = assignmentRepository.findByTestId(t.getId()).stream()
+                    .map(ExamAssignmentEntity::getBatchId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .toList();
+            row.put("questionIds", qIds);
+            row.put("assignedBatchIds", assignedBatchIds);
+            out.add(row);
+        }
+        return out;
+    }
+
+    public List<Map<String, Object>> listMyAttempts(Long userId) {
+        List<TestAttemptEntity> attempts = attemptRepository.findByUserIdOrderByStartedAtDesc(userId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (TestAttemptEntity a : attempts) {
+            TestEntity test = testRepository.findById(a.getTestId()).orElse(null);
+            List<StudentAnswerEntity> answers = answerRepository.findByAttemptId(a.getId());
+            int totalTimeSec = answers.stream()
+                    .mapToInt(ans -> ans.getTimeSpentSec() != null ? ans.getTimeSpentSec() : 0)
+                    .sum();
+            List<Map<String, Object>> records = new ArrayList<>();
+            for (StudentAnswerEntity ans : answers) {
+                Map<String, Object> rec = new LinkedHashMap<>();
+                rec.put("questionId", ans.getQuestionId());
+                rec.put("selectedOption", ans.getSelectedOption());
+                rec.put("paletteState", ans.getPaletteState());
+                rec.put("timeSpentSec", ans.getTimeSpentSec());
+                records.add(rec);
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", a.getId());
+            row.put("testId", a.getTestId());
+            row.put("testTitle", test != null ? test.getTitle() : "Test #" + a.getTestId());
+            row.put("examCode", test != null ? test.getExamCode() : "NEET");
+            row.put("status", a.getStatus());
+            row.put("score", a.getScore());
+            row.put("maxScore", a.getMaxScore());
+            row.put("correctCount", a.getCorrectCount());
+            row.put("incorrectCount", a.getIncorrectCount());
+            row.put("unattemptedCount", a.getUnattemptedCount());
+            row.put("startedAt", a.getStartedAt());
+            row.put("submittedAt", a.getSubmittedAt());
+            row.put("totalTimeSec", totalTimeSec);
+            row.put("records", records);
+            out.add(row);
+        }
+        return out;
+    }
+
+    @Transactional
+    public TestEntity createTest(CreateTestRequest req, AuthPrincipal principal) {
+        TestEntity test = testRepository.save(TestEntity.builder()
+                .title(req.title().trim())
+                .subtitle(req.subtitle())
+                .examCode(req.examCode().trim().toUpperCase())
+                .category(req.category().trim())
+                .durationMinutes(req.durationMinutes())
+                .correctMarks(req.correctMarks() != null ? req.correctMarks() : new BigDecimal("4.00"))
+                .incorrectMarks(req.incorrectMarks() != null ? req.incorrectMarks() : new BigDecimal("-1.00"))
+                .accessScope(req.accessScope().trim().toUpperCase())
+                .priceInr(req.priceInr())
+                .attemptLimit(req.attemptLimit() != null ? req.attemptLimit() : 1)
+                .ownerInstituteId(req.ownerInstituteId())
+                .createdByUserId(principal != null ? principal.userId() : null)
+                .build());
+
+        for (int i = 0; i < req.questionIds().size(); i++) {
+            testQuestionRepository.save(TestQuestionEntity.builder()
+                    .testId(test.getId())
+                    .questionId(req.questionIds().get(i))
+                    .sortOrder(i + 1)
+                    .build());
+        }
+        return test;
+    }
+
+    @Transactional
+    public ExamAssignmentEntity assignTestToBatch(Long instituteId, AssignTestRequest req) {
+        return assignmentRepository.save(ExamAssignmentEntity.builder()
+                .testId(req.testId())
+                .instituteId(instituteId)
+                .batchId(req.batchId())
+                .build());
+    }
+
+    /**
+     * Mandatory Server-Side Entitlement Validation (PDF Section 17.1 & ACCESS-01..ACCESS-04).
+     */
+    @Transactional
+    public StartAttemptResponse startAttempt(Long testId, AuthPrincipal principal) {
+        TestEntity test = testRepository.findById(testId)
+                .orElseThrow(() -> new IllegalArgumentException("Test not found: " + testId));
+
+        long priorAttempts = attemptRepository.countByUserIdAndTestId(principal.userId(), testId);
+        if (priorAttempts >= test.getAttemptLimit()) {
+            throw new AccessDeniedException("Attempt limit reached for this test");
+        }
+
+        Long entitlementId = null;
+        Long assignmentId = null;
+        String scope = test.getAccessScope();
+
+        if ("FREE_DEMO".equals(scope)) {
+            // Public free demo accessible to authenticated users
+        } else if (principal.role() == RoleType.EXTERNAL_STUDENT) {
+            if ("INSTITUTE_ASSIGNED".equals(scope)) {
+                throw new AccessDeniedException("Institute-only exam cannot be accessed by external student (ACCESS-03)");
+            }
+            ExamEntitlementEntity ent = entitlementRepository
+                    .findFirstByUserIdAndTestIdAndStatus(principal.userId(), testId, "ACTIVE")
+                    .or(() -> entitlementRepository.findFirstByUserIdAndExamCodeAndStatus(principal.userId(), test.getExamCode(), "ACTIVE"))
+                    .orElseThrow(() -> new AccessDeniedException("Purchase or active subscription required to access this test (ACCESS-02)"));
+            if (ent.getValidUntil() != null && ent.getValidUntil().isBefore(Instant.now())) {
+                throw new AccessDeniedException("External entitlement has expired");
+            }
+            entitlementId = ent.getId();
+        } else if (principal.role() == RoleType.INSTITUTE_STUDENT) {
+            List<InstituteEnrollmentEntity> enrollments = enrollmentRepository.findByUserIdAndStatus(principal.userId(), "ACTIVE");
+            if (enrollments.isEmpty()) {
+                throw new AccessDeniedException("No active institute enrollment found (ACCESS-01)");
+            }
+            InstituteEnrollmentEntity activeEnrollment = enrollments.get(0);
+            List<ExamAssignmentEntity> assignments = assignmentRepository.findByTestIdAndInstituteId(testId, activeEnrollment.getInstituteId());
+            if ("INSTITUTE_ASSIGNED".equals(scope) && assignments.isEmpty()) {
+                throw new AccessDeniedException("Test is not assigned to your institute or batch (ACCESS-01)");
+            }
+            if (!assignments.isEmpty()) {
+                ExamAssignmentEntity matched = assignments.get(0);
+                if (matched.getBatchId() != null) {
+                    boolean inBatch = batchStudentRepository.existsByBatchIdAndEnrollmentId(matched.getBatchId(), activeEnrollment.getId());
+                    if (!inBatch) {
+                        throw new AccessDeniedException("Student is not a member of the assigned batch (ACCESS-01)");
+                    }
+                }
+                assignmentId = matched.getId();
+            }
+        }
+
+        TestAttemptEntity attempt = attemptRepository.save(TestAttemptEntity.builder()
+                .testId(testId)
+                .userId(principal.userId())
+                .entitlementId(entitlementId)
+                .assignmentId(assignmentId)
+                .status("IN_PROGRESS")
+                .build());
+
+        List<TestQuestionEntity> tqs = testQuestionRepository.findByTestIdOrderBySortOrderAsc(testId);
+        List<QuestionPayload> payloads = new ArrayList<>();
+        for (TestQuestionEntity tq : tqs) {
+            QuestionEntity q = questionRepository.findById(tq.getQuestionId()).orElseThrow();
+            Map<String, String> opts = new LinkedHashMap<>();
+            for (QuestionOptionEntity o : optionRepository.findByQuestionIdOrderByOptionKeyAsc(q.getId())) {
+                opts.put(o.getOptionKey(), o.getOptionText());
+            }
+            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), opts));
+        }
+
+        auditLogRepository.save(AuditLogEntity.builder()
+                .actorUserId(principal.userId())
+                .actorRole(principal.role().name())
+                .actionType("EXAM_ATTEMPT_STARTED")
+                .scope(principal.role() == RoleType.EXTERNAL_STUDENT ? "External" : "Institute")
+                .detail("Started attempt " + attempt.getId() + " for test " + testId)
+                .build());
+
+        return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(), test.getDurationMinutes(), payloads);
+    }
+
+    @Transactional
+    public SubmitAttemptResponse submitAttempt(Long attemptId, SubmitAttemptRequest req, AuthPrincipal principal) {
+        TestAttemptEntity attempt = attemptRepository.findById(attemptId)
+                .orElseThrow(() -> new IllegalArgumentException("Attempt not found: " + attemptId));
+        if (!attempt.getUserId().equals(principal.userId())) {
+            throw new AccessDeniedException("Cannot submit another student's attempt");
+        }
+        if ("SUBMITTED".equals(attempt.getStatus())) {
+            throw new IllegalStateException("Attempt already submitted");
+        }
+
+        TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
+        List<TestQuestionEntity> testQuestions = testQuestionRepository.findByTestIdOrderBySortOrderAsc(test.getId());
+
+        int correct = 0;
+        int incorrect = 0;
+        int unattempted = 0;
+
+        Map<Long, SubmitAnswerItem> answerMap = new LinkedHashMap<>();
+        for (SubmitAnswerItem item : req.answers()) {
+            answerMap.put(item.questionId(), item);
+        }
+
+        for (TestQuestionEntity tq : testQuestions) {
+            QuestionEntity q = questionRepository.findById(tq.getQuestionId()).orElseThrow();
+            SubmitAnswerItem submitted = answerMap.get(q.getId());
+            String chosen = submitted != null && submitted.selectedOption() != null && !submitted.selectedOption().isBlank()
+                    ? submitted.selectedOption().trim().toUpperCase()
+                    : null;
+
+            if (chosen == null) {
+                unattempted++;
+            } else if (chosen.equals(q.getCorrectOption())) {
+                correct++;
+            } else {
+                incorrect++;
+            }
+
+            answerRepository.save(StudentAnswerEntity.builder()
+                    .attemptId(attempt.getId())
+                    .questionId(q.getId())
+                    .selectedOption(chosen)
+                    .paletteState(submitted != null && submitted.paletteState() != null ? submitted.paletteState() : "NOT_VISITED")
+                    .timeSpentSec(submitted != null && submitted.timeSpentSec() != null ? submitted.timeSpentSec() : 0)
+                    .build());
+        }
+
+        BigDecimal score = test.getCorrectMarks().multiply(BigDecimal.valueOf(correct))
+                .add(test.getIncorrectMarks().multiply(BigDecimal.valueOf(incorrect)));
+        BigDecimal maxScore = test.getCorrectMarks().multiply(BigDecimal.valueOf(testQuestions.size()));
+
+        attempt.setCorrectCount(correct);
+        attempt.setIncorrectCount(incorrect);
+        attempt.setUnattemptedCount(unattempted);
+        attempt.setScore(score);
+        attempt.setMaxScore(maxScore);
+        attempt.setStatus("SUBMITTED");
+        attempt.setSubmittedAt(Instant.now());
+        attemptRepository.save(attempt);
+
+        return new SubmitAttemptResponse(attempt.getId(), score, maxScore, correct, incorrect, unattempted);
+    }
+}

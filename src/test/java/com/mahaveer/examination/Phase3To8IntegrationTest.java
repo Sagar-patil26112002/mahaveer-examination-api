@@ -1,0 +1,225 @@
+package com.mahaveer.examination;
+
+import com.mahaveer.examination.entity.ExternalProductPlanEntity;
+import com.mahaveer.examination.repository.ExternalProductPlanRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.math.BigDecimal;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class Phase3To8IntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ExternalProductPlanRepository productRepository;
+
+    @Test
+    void fullEndToEndEntitlementsBillingBulkImportAndExamScoring() throws Exception {
+        // 1. Login as seeded Platform Super Admin
+        String adminToken = login("admin@mahaveeredutech.in", "Admin@2026");
+
+        // 2. Register & approve Institute A (Sankalp) and Institute B (Other)
+        String instAId = registerInstitute("Sankalp Academy", "inst-a@sankalp.in");
+        String instBId = registerInstitute("Other Academy", "inst-b@other.in");
+        mockMvc.perform(post("/api/v1/admin/institutes/" + instAId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/admin/institutes/" + instBId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+
+        String instAToken = login("inst-a@sankalp.in", "Pass@123");
+        String instBToken = login("inst-b@other.in", "Pass@123");
+
+        // 3. SEC-01: Institute B cannot view Institute A's batches
+        mockMvc.perform(get("/api/v1/institutes/" + instAId + "/batches")
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isForbidden());
+
+        // 4. Institute A creates a batch
+        MvcResult batchRes = mockMvc.perform(post("/api/v1/institutes/" + instAId + "/batches")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"NEET Gold 2027\",\"targetExamCode\":\"NEET\",\"academicYear\":\"2026-27\",\"seatCap\":120}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String batchId = batchRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+
+        // 5. Register an external student first (MOVE-01 / REG-03)
+        String extToken = registerExternalStudent("Priya Deshmukh", "priya.ext@student.in");
+
+        // 6. REG-03: Bulk import (1 new + 1 linked external + 1 invalid row)
+        String bulkPayload = """
+                [
+                  {"fullName":"Amit Joshi","email":"amit.j@student.in","phone":"+919911001100","academicYear":"2026-27","batchId":%s},
+                  {"fullName":"Priya Deshmukh","email":"priya.ext@student.in","phone":"+919911001101","academicYear":"2026-27","batchId":%s},
+                  {"fullName":"","email":"bad-row","phone":"","academicYear":"2026-27","batchId":%s}
+                ]
+                """.formatted(batchId, batchId, batchId);
+
+        mockMvc.perform(post("/api/v1/institutes/" + instAId + "/students/bulk-import")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bulkPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.importedCount").value(2))
+                .andExpect(jsonPath("$.linkedExistingCount").value(1))
+                .andExpect(jsonPath("$.skippedCount").value(1));
+
+        // 7. Create a Question & Publish it
+        String qPayload = """
+                {
+                  "code": "PHY-E2E-001",
+                  "subjectName": "Physics",
+                  "classLevel": "Class 11",
+                  "chapter": "Laws of Motion",
+                  "topic": "Second Law",
+                  "difficulty": "Medium",
+                  "isPyq": true,
+                  "pyqTag": "NEET 2023",
+                  "stem": "Find acceleration when $F = 20\\\\text{ N}$ and $m = 4\\\\text{ kg}$.",
+                  "options": {"A":"2 m/s^2","B":"5 m/s^2","C":"10 m/s^2","D":"80 m/s^2"},
+                  "correctOption": "B",
+                  "explanation": "$a = F/m = 20/4 = 5$."
+                }
+                """;
+        MvcResult qRes = mockMvc.perform(post("/api/v1/questions")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String qId = qRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+
+        mockMvc.perform(patch("/api/v1/questions/" + qId + "/status")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"qaStatus\":\"PUBLISHED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.qaStatus").value("PUBLISHED"));
+
+        // 8. Create an EXTERNAL_PAID test and an INSTITUTE_ASSIGNED test
+        MvcResult paidTestRes = mockMvc.perform(post("/api/v1/tests")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"NEET Paid Mock\",\"examCode\":\"NEET\",\"category\":\"Full Mock\",\"durationMinutes\":30,\"correctMarks\":4,\"incorrectMarks\":-1,\"accessScope\":\"EXTERNAL_PAID\",\"priceInr\":149,\"attemptLimit\":3,\"questionIds\":[" + qId + "]}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String paidTestId = paidTestRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+
+        MvcResult instTestRes = mockMvc.perform(post("/api/v1/tests")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Sankalp Batch Test\",\"examCode\":\"NEET\",\"category\":\"Batch Test\",\"durationMinutes\":20,\"accessScope\":\"INSTITUTE_ASSIGNED\",\"ownerInstituteId\":" + instAId + ",\"questionIds\":[" + qId + "]}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String instTestId = instTestRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+
+        // 9. ACCESS-02 & ACCESS-03: Unpaid external student blocked from both
+        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/exams/tests/" + instTestId + "/start")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+
+        // 10. PAY-01 & PAY-02: Order + Failed webhook (no access) + Success webhook + Duplicate webhook (idempotent)
+        ExternalProductPlanEntity product = productRepository.save(ExternalProductPlanEntity.builder()
+                .title("NEET Mock Pack")
+                .productType("SINGLE_MOCK")
+                .examCode("NEET")
+                .priceInr(new BigDecimal("149.00"))
+                .validityDays(30)
+                .build());
+
+        MvcResult ord1 = mockMvc.perform(post("/api/v1/billing/external/orders")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"productId\":" + product.getId() + "}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String ordNum1 = ord1.getResponse().getContentAsString().split("\"orderNumber\":\"")[1].split("\"")[0];
+
+        // Failed payment -> still 403
+        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_fail_1\",\"status\":\"FAILED\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+
+        // Successful payment + idempotent replay -> unlocks access!
+        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_ok_1\",\"status\":\"SUCCESS\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_ok_1\",\"status\":\"SUCCESS\"}"))
+                .andExpect(status().isOk());
+
+        // 11. Start & Submit paid exam -> server-side scoring (+4)
+        MvcResult startRes = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String attemptId = startRes.getResponse().getContentAsString().split("\"attemptId\":")[1].split(",")[0];
+
+        mockMvc.perform(post("/api/v1/exams/attempts/" + attemptId + "/submit")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"answers\":[{\"questionId\":" + qId + ",\"selectedOption\":\"B\",\"paletteState\":\"ANSWERED\",\"timeSpentSec\":45}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.score").value(4.0))
+                .andExpect(jsonPath("$.correctCount").value(1));
+
+        // 12. BILL-01: Institute per-student invoice snapshot (2 active students * 300 = 600)
+        mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"billingPeriod\":\"Nov 2026\",\"pricePerStudentInr\":300}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.eligibleStudents").value(2))
+                .andExpect(jsonPath("$.amountInr").value(600.0));
+    }
+
+    private String login(String email, String password) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        return res.getResponse().getContentAsString().split("\"token\":\"")[1].split("\"")[0];
+    }
+
+    private String registerInstitute(String name, String adminEmail) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/register/institute")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"instituteName\":\"" + name + "\",\"city\":\"Pune\",\"primaryBranchName\":\"Main\",\"pricingModel\":\"PER_STUDENT\",\"adminFullName\":\"Admin\",\"adminEmail\":\"" + adminEmail + "\",\"password\":\"Pass@123\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return res.getResponse().getContentAsString().split("\"instituteId\":")[1].split(",")[0];
+    }
+
+    private String registerExternalStudent(String name, String email) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/register/external")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fullName\":\"" + name + "\",\"email\":\"" + email + "\",\"password\":\"Pass@123\",\"boardName\":\"CBSE\",\"classLevel\":\"Class 12\",\"targetExamCode\":\"NEET\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return res.getResponse().getContentAsString().split("\"token\":\"")[1].split("\"")[0];
+    }
+}
