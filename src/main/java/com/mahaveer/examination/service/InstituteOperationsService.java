@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -19,6 +20,7 @@ import java.util.Optional;
 public class InstituteOperationsService {
 
     private final InstituteRepository instituteRepository;
+    private final InstituteBranchRepository instituteBranchRepository;
     private final BatchRepository batchRepository;
     private final UserRepository userRepository;
     private final InstituteEnrollmentRepository enrollmentRepository;
@@ -26,6 +28,15 @@ public class InstituteOperationsService {
     private final BatchStudentRepository batchStudentRepository;
     private final AuditLogRepository auditLogRepository;
     private final PasswordEncoder passwordEncoder;
+
+    public Map<String, Object> getWorkspace(Long instituteId, AuthPrincipal principal) {
+        InstituteEntity institute = verifyInstituteAccessAndActive(instituteId, principal, false);
+        List<String> branches = instituteBranchRepository.findByInstituteId(instituteId).stream()
+                .filter(branch -> Boolean.TRUE.equals(branch.getIsActive()))
+                .map(InstituteBranchEntity::getName)
+                .toList();
+        return Map.of("institute", institute, "branches", branches);
+    }
 
     private InstituteEntity verifyInstituteAccessAndActive(Long instituteId, AuthPrincipal principal, boolean requireActive) {
         InstituteEntity inst = instituteRepository.findById(instituteId)
@@ -188,9 +199,9 @@ public class InstituteOperationsService {
                 enrollOrLinkStudent(instituteId, row.fullName(), row.email(), row.phone(), row.academicYear(), row.batchId(), row.password(), wasLinked);
                 imported++;
                 if (wasLinked[0]) linked++;
-            } catch (IllegalStateException dupEx) {
+            } catch (IllegalArgumentException | IllegalStateException invalidRow) {
                 skipped++;
-                errors.add("Row " + rowNum + " skipped: " + dupEx.getMessage());
+                errors.add("Row " + rowNum + " skipped: " + invalidRow.getMessage());
             }
         }
 
@@ -215,6 +226,9 @@ public class InstituteOperationsService {
             String rawPassword,
             boolean[] linkedOut
     ) {
+        if (batchId != null && !batchRepository.existsByIdAndInstituteId(batchId, instituteId)) {
+            throw new IllegalArgumentException("Batch does not belong to this institute");
+        }
         String normEmail = email.trim().toLowerCase();
         Optional<UserEntity> existing = userRepository.findByEmailIgnoreCase(normEmail);
         UserEntity user;
@@ -222,11 +236,13 @@ public class InstituteOperationsService {
             user = existing.get();
             linkedOut[0] = true;
         } else {
-            String effectivePass = (rawPassword != null && !rawPassword.isBlank()) ? rawPassword.trim() : "TempPass@2026";
+            if (rawPassword == null || rawPassword.isBlank()) {
+                throw new IllegalArgumentException("A password is required when creating a new student account");
+            }
             user = userRepository.save(UserEntity.builder()
                     .email(normEmail)
                     .phone(phone != null && !phone.isBlank() ? phone.trim() : null)
-                    .passwordHash(passwordEncoder.encode(effectivePass))
+                    .passwordHash(passwordEncoder.encode(rawPassword))
                     .fullName(fullName.trim())
                     .primaryRole(RoleType.INSTITUTE_STUDENT)
                     .status("ACTIVE")

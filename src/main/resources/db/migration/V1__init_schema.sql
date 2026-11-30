@@ -1,3 +1,4 @@
+-- Initial schema for the first release.
 -- Mahaveer Edutech: Phase 1 Core Schema (Dual-Customer Architecture)
 -- Strictly separates Institute (B2B) and External Student (B2C) workflows
 -- while sharing curriculum, centralized question bank, and exam engine.
@@ -244,6 +245,7 @@ CREATE TABLE external_subscriptions (
 CREATE TABLE institute_invoices (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     invoice_number VARCHAR(60) NOT NULL UNIQUE,
+    gateway_order_id VARCHAR(64) UNIQUE,
     institute_id BIGINT NOT NULL,
     billing_period VARCHAR(100) NOT NULL,
     eligible_students INT NOT NULL DEFAULT 0,
@@ -256,6 +258,7 @@ CREATE TABLE institute_invoices (
 CREATE TABLE external_orders (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     order_number VARCHAR(60) NOT NULL UNIQUE,
+    gateway_order_id VARCHAR(64) UNIQUE,
     user_id BIGINT NOT NULL,
     product_id BIGINT NOT NULL,
     amount_inr DECIMAL(12,2) NOT NULL,
@@ -360,3 +363,26 @@ CREATE INDEX idx_users_email ON users(email);
 CREATE INDEX idx_inst_enroll_user ON institute_enrollments(user_id);
 CREATE INDEX idx_entitlements_user_status ON exam_entitlements(user_id, status);
 CREATE INDEX idx_audit_created ON audit_logs(created_at);
+
+CREATE TABLE institute_faculty (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    institute_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    subject_specialty VARCHAR(120),
+    status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_faculty_institute FOREIGN KEY (institute_id) REFERENCES institutes(id),
+    CONSTRAINT fk_faculty_user FOREIGN KEY (user_id) REFERENCES users(id),
+    CONSTRAINT uk_institute_faculty UNIQUE (institute_id, user_id)
+);
+
+CREATE TABLE payment_gateway_configs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    provider VARCHAR(40) NOT NULL DEFAULT 'TEST_SANDBOX',
+    mode VARCHAR(20) NOT NULL DEFAULT 'TEST',
+    key_id VARCHAR(190),
+    key_secret VARCHAR(255),
+    webhook_secret VARCHAR(255),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);

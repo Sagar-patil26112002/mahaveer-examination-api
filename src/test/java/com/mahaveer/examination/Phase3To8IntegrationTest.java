@@ -1,6 +1,14 @@
 package com.mahaveer.examination;
 
 import com.mahaveer.examination.entity.ExternalProductPlanEntity;
+import com.mahaveer.examination.entity.PaymentGatewayConfigEntity;
+import com.mahaveer.examination.repository.ExternalOrderRepository;
+import com.mahaveer.examination.repository.InstituteInvoiceRepository;
+import com.mahaveer.examination.repository.PaymentGatewayConfigRepository;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import com.mahaveer.examination.repository.ExternalProductPlanRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +33,15 @@ class Phase3To8IntegrationTest {
     @Autowired
     private ExternalProductPlanRepository productRepository;
 
+    @Autowired
+    private ExternalOrderRepository orderRepository;
+
+    @Autowired
+    private PaymentGatewayConfigRepository gatewayConfigRepository;
+
+    @Autowired
+    private InstituteInvoiceRepository invoiceRepository;
+
     @Test
     void fullEndToEndEntitlementsBillingBulkImportAndExamScoring() throws Exception {
         // 1. Login as seeded Platform Super Admin
@@ -43,6 +60,15 @@ class Phase3To8IntegrationTest {
         String instAToken = login("inst-a@sankalp.in", "Pass@123");
         String instBToken = login("inst-b@other.in", "Pass@123");
 
+        mockMvc.perform(get("/api/v1/institutes/" + instAId)
+                        .header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.institute.name").value("Sankalp Academy"))
+                .andExpect(jsonPath("$.branches[0]").value("Main"));
+        mockMvc.perform(get("/api/v1/institutes/" + instAId)
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isForbidden());
+
         // 3. SEC-01: Institute B cannot view Institute A's batches
         mockMvc.perform(get("/api/v1/institutes/" + instAId + "/batches")
                         .header("Authorization", "Bearer " + instBToken))
@@ -60,14 +86,15 @@ class Phase3To8IntegrationTest {
         // 5. Register an external student first (MOVE-01 / REG-03)
         String extToken = registerExternalStudent("Priya Deshmukh", "priya.ext@student.in");
 
-        // 6. REG-03: Bulk import (1 new + 1 linked external + 1 invalid row)
+        // 6. REG-03: Bulk import (1 new + 1 linked external + 2 invalid rows)
         String bulkPayload = """
                 [
-                  {"fullName":"Amit Joshi","email":"amit.j@student.in","phone":"+919911001100","academicYear":"2026-27","batchId":%s},
+                  {"fullName":"Amit Joshi","email":"amit.j@student.in","password":"Pass@123","phone":"+919911001100","academicYear":"2026-27","batchId":%s},
                   {"fullName":"Priya Deshmukh","email":"priya.ext@student.in","phone":"+919911001101","academicYear":"2026-27","batchId":%s},
-                  {"fullName":"","email":"bad-row","phone":"","academicYear":"2026-27","batchId":%s}
+                  {"fullName":"","email":"bad-row","phone":"","academicYear":"2026-27","batchId":%s},
+                  {"fullName":"Missing Password","email":"missing-password@student.in","academicYear":"2026-27","batchId":%s}
                 ]
-                """.formatted(batchId, batchId, batchId);
+                """.formatted(batchId, batchId, batchId, batchId);
 
         mockMvc.perform(post("/api/v1/institutes/" + instAId + "/students/bulk-import")
                         .header("Authorization", "Bearer " + instAToken)
@@ -76,7 +103,8 @@ class Phase3To8IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.importedCount").value(2))
                 .andExpect(jsonPath("$.linkedExistingCount").value(1))
-                .andExpect(jsonPath("$.skippedCount").value(1));
+                .andExpect(jsonPath("$.skippedCount").value(2))
+                .andExpect(jsonPath("$.errors.length()").value(2));
 
         // 7. Create a Question & Publish it
         String qPayload = """
@@ -152,24 +180,49 @@ class Phase3To8IntegrationTest {
                 .andReturn();
         String ordNum1 = ord1.getResponse().getContentAsString().split("\"orderNumber\":\"")[1].split("\"")[0];
 
-        // Failed payment -> still 403
+        // Public payment requests cannot change order state without gateway verification.
         mockMvc.perform(post("/api/v1/billing/webhooks/payment")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_fail_1\",\"status\":\"FAILED\"}"))
-                .andExpect(status().isOk());
+                        .content("{}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isNotFound());
         mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isForbidden());
 
-        // Successful payment + idempotent replay -> unlocks access!
-        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_ok_1\",\"status\":\"SUCCESS\"}"))
-                .andExpect(status().isOk());
-        mockMvc.perform(post("/api/v1/billing/webhooks/payment")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"orderNumber\":\"" + ordNum1 + "\",\"gatewayRef\":\"gw_ok_1\",\"status\":\"SUCCESS\"}"))
-                .andExpect(status().isOk());
+        String webhookSecret = "integration-test-webhook-secret";
+        var gateway = gatewayConfigRepository.save(PaymentGatewayConfigEntity.builder()
+                .provider("RAZORPAY").mode("TEST").isActive(true)
+                .keyId("integration-test-key").keySecret("integration-test-secret")
+                .webhookSecret(webhookSecret).build());
+        var order = orderRepository.findByOrderNumber(ordNum1).orElseThrow();
+        order.setGatewayOrderId("order_IntegrationTest");
+        orderRepository.save(order);
+        String event = """
+                {"event":"payment.captured","payload":{"payment":{"entity":{
+                  "id":"pay_IntegrationTest","order_id":"order_IntegrationTest",
+                  "status":"captured","currency":"INR","amount":%d
+                }}}}
+                """;
+        long amount = order.getAmountInr().movePointRight(2).longValueExact();
+        String captured = event.formatted(amount);
+        mockMvc.perform(post("/api/v1/billing/webhooks/razorpay")
+                        .contentType(MediaType.APPLICATION_JSON).content(captured))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/billing/webhooks/razorpay")
+                        .contentType(MediaType.APPLICATION_JSON).content(event.formatted(amount + 1))
+                        .header("X-Razorpay-Signature", sign(captured, webhookSecret)))
+                .andExpect(status().isForbidden());
+        for (int replay = 0; replay < 2; replay++) {
+            mockMvc.perform(post("/api/v1/billing/webhooks/razorpay")
+                            .contentType(MediaType.APPLICATION_JSON).content(captured)
+                            .header("X-Razorpay-Signature", sign(captured, webhookSecret)))
+                    .andExpect(status().isNoContent());
+        }
 
         // 11. Start & Submit paid exam -> server-side scoring (+4)
         MvcResult startRes = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
@@ -187,13 +240,50 @@ class Phase3To8IntegrationTest {
                 .andExpect(jsonPath("$.correctCount").value(1));
 
         // 12. BILL-01: Institute per-student invoice snapshot (2 active students * 300 = 600)
-        mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")
+        MvcResult invoiceResult = mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"billingPeriod\":\"Nov 2026\",\"pricePerStudentInr\":300}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.eligibleStudents").value(2))
-                .andExpect(jsonPath("$.amountInr").value(600.0));
+                .andExpect(jsonPath("$.amountInr").value(600.0))
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andReturn();
+
+        String invoiceNumber = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(invoiceResult.getResponse().getContentAsString()).path("invoiceNumber").asText();
+        var invoice = invoiceRepository.findByInvoiceNumber(invoiceNumber).orElseThrow();
+        invoice.setGatewayOrderId("order_InvoiceIntegrationTest");
+        invoiceRepository.save(invoice);
+        String invoiceEvent = event.replace("pay_IntegrationTest", "pay_InvoiceIntegrationTest")
+                .replace("order_IntegrationTest", "order_InvoiceIntegrationTest");
+        String wrongAmount = invoiceEvent.formatted(59999L);
+        mockMvc.perform(post("/api/v1/billing/webhooks/razorpay")
+                        .contentType(MediaType.APPLICATION_JSON).content(wrongAmount)
+                        .header("X-Razorpay-Signature", sign(wrongAmount, webhookSecret)))
+                .andExpect(status().isBadRequest());
+        org.junit.jupiter.api.Assertions.assertEquals("PENDING",
+                invoiceRepository.findByInvoiceNumber(invoiceNumber).orElseThrow().getStatus());
+
+        String invoiceCaptured = invoiceEvent.formatted(60000L);
+        mockMvc.perform(post("/api/v1/billing/webhooks/razorpay")
+                        .contentType(MediaType.APPLICATION_JSON).content(invoiceCaptured)
+                        .header("X-Razorpay-Signature", sign(invoiceCaptured, webhookSecret)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/billing/institutes/" + instAId + "/invoices")
+                        .header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("PAID"));
+        mockMvc.perform(get("/api/v1/billing/institutes/" + instAId + "/invoices")
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isForbidden());
+        gatewayConfigRepository.delete(gateway);
+    }
+
+    private String sign(String body, String secret) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
     }
 
     private String login(String email, String password) throws Exception {

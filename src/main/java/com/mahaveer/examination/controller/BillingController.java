@@ -54,11 +54,6 @@ public class BillingController {
         return service.createExternalOrder(request, principal);
     }
 
-    @PostMapping("/webhooks/payment")
-    public PaymentEntity handlePaymentWebhook(@Valid @RequestBody PaymentWebhookRequest request) {
-        return service.processExternalPaymentWebhook(request);
-    }
-
     @GetMapping("/admin/invoices")
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
     public List<InstituteInvoiceEntity> listAllInvoices() {
@@ -104,26 +99,25 @@ public class BillingController {
 
     @PostMapping("/external/verify")
     @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
-    public PaymentEntity verifyCheckout(@Valid @RequestBody VerifyGatewayPaymentRequest request) {
-        return service.verifyExternalGatewayPayment(request);
+    public PaymentEntity verifyCheckout(@Valid @RequestBody VerifyGatewayPaymentRequest request,
+                                        @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.verifyExternalGatewayPayment(request, principal);
     }
 
     @PostMapping("/webhooks/razorpay")
-    public PaymentEntity handleSignedWebhook(
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void handleSignedWebhook(
             @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature,
-            @Valid @RequestBody PaymentWebhookRequest request
+            @RequestBody byte[] body
     ) {
-        String canonical = request.orderNumber() + "|" + request.gatewayRef() + "|" + request.status();
-        if (!service.verifyWebhookSignature(canonical, signature)) {
-            throw new org.springframework.security.access.AccessDeniedException("Invalid webhook signature");
-        }
-        return service.processExternalPaymentWebhook(request);
+        service.handleRazorpayWebhook(body, signature);
     }
 
     @GetMapping("/institutes/{instituteId}/invoices")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
-    public List<InstituteInvoiceEntity> listInvoices(@PathVariable Long instituteId) {
-        return service.listInstituteInvoices(instituteId);
+    public List<InstituteInvoiceEntity> listInvoices(@PathVariable Long instituteId,
+                                                     @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listInstituteInvoices(instituteId, principal);
     }
 
     @PostMapping("/institutes/{instituteId}/invoices/generate")
@@ -140,9 +134,10 @@ public class BillingController {
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public java.util.Map<String, Object> initiateInvoiceCheckout(
             @PathVariable Long instituteId,
-            @PathVariable String invoiceNumber
+            @PathVariable String invoiceNumber,
+            @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return service.initiateInstituteInvoiceCheckout(instituteId, invoiceNumber);
+        return service.initiateInstituteInvoiceCheckout(instituteId, invoiceNumber, principal);
     }
 
     @PostMapping("/institutes/{instituteId}/invoices/{invoiceNumber}/verify")

@@ -99,7 +99,7 @@ public class AuthService {
                                 .userId(user.getId())
                                 .boardName(req.boardName())
                                 .classLevel(req.classLevel())
-                                .targetExamCode(req.targetExamCode() != null ? req.targetExamCode() : "NEET")
+                                .targetExamCode(req.targetExamCode())
                                 .build());
 
                 externalProfileRepository.save(ExternalCustomerProfileEntity.builder()

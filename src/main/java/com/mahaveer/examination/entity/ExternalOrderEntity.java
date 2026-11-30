@@ -20,6 +20,9 @@ public class ExternalOrderEntity {
     @Column(name = "order_number", nullable = false, unique = true, length = 60)
     private String orderNumber;
 
+    @Column(name = "gateway_order_id", length = 64, unique = true)
+    private String gatewayOrderId;
+
     @Column(name = "user_id", nullable = false)
     private Long userId;
 

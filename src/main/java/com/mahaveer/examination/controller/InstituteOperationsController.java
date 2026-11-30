@@ -21,6 +21,15 @@ public class InstituteOperationsController {
 
     private final InstituteOperationsService service;
 
+    @GetMapping
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    public java.util.Map<String, Object> getWorkspace(
+            @PathVariable Long instituteId,
+            @AuthenticationPrincipal AuthPrincipal principal
+    ) {
+        return service.getWorkspace(instituteId, principal);
+    }
+
     @GetMapping("/faculty")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public List<java.util.Map<String, Object>> listFaculty(

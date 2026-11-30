@@ -31,8 +31,7 @@ public class ExamCatalogController {
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public ExamDefinitionEntity createExamTrack(
             @Valid @RequestBody CreateExamTrackRequest req,
-            @AuthenticationPrincipal AuthPrincipal principal
-    ) {
+            @AuthenticationPrincipal AuthPrincipal principal) {
         String code = req.code().trim().toUpperCase();
         if (examDefinitionRepository.existsByCodeIgnoreCase(code)) {
             throw new IllegalStateException("Exam code already exists: " + code);
@@ -46,8 +45,10 @@ public class ExamCatalogController {
                 .name(req.name().trim())
                 .category(req.category().trim())
                 .description(req.description())
-                .defaultCorrectMarks(req.defaultCorrectMarks() != null ? req.defaultCorrectMarks() : new BigDecimal("4.00"))
-                .defaultIncorrectMarks(req.defaultIncorrectMarks() != null ? req.defaultIncorrectMarks() : new BigDecimal("-1.00"))
+                .defaultCorrectMarks(
+                        req.defaultCorrectMarks() != null ? req.defaultCorrectMarks() : new BigDecimal("4.00"))
+                .defaultIncorrectMarks(
+                        req.defaultIncorrectMarks() != null ? req.defaultIncorrectMarks() : new BigDecimal("-1.00"))
                 .defaultDurationMinutes(req.defaultDurationMinutes() != null ? req.defaultDurationMinutes() : 60)
                 .subjectsCsv(subjectsCsv)
                 .isActive(true)

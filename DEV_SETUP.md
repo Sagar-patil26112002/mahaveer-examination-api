@@ -1,0 +1,18 @@
+# Shared development environment
+
+Use a fresh MySQL database for shared development. Configure the deployed API and any locally run API with the same DB_URL, DB_USER, and DB_PASS. Keep the database connection details on the server side. The frontend connects over HTTP to the API.
+
+- DB_URL is the JDBC URL for the fresh shared schema.
+- DB_USER and DB_PASS identify the development database account.
+- JWT_SECRET is the signing secret for the API.
+- CORS_ORIGINS lists the dev portal origin and local frontend origins that the API should accept.
+- APP_ADMIN_EMAIL and APP_ADMIN_PASSWORD are optional. Set both on an API instance when ready to create the first Platform Admin. Startup preserves an existing account with that email.
+- VITE_API_BASE_URL goes in the frontend build environment or the local frontend .env.local file. Use the deployed dev API URL for the shared portal. A locally run frontend can use the deployed API directly or a locally run API wired to the shared database.
+
+Start the API against a fresh MySQL schema to apply V1__init_schema.sql. Use V2 and later migrations for changes after the first release. Existing development schemas with the earlier Flyway history require a separate migration plan or a fresh schema.
+
+## Razorpay end-to-end verification
+
+Use Razorpay Test mode in the dev portal first. Enter credentials through the Platform Admin gateway settings. Configure Razorpay to send payment.captured events to the deployed API at /api/v1/billing/webhooks/razorpay. The configured webhook secret must match on both sides.
+
+Run a student purchase and an institute invoice checkout. Confirm each order remains pending until capture, then verify the student entitlement or invoice status after refreshing. Replay the signed webhook from the Razorpay dashboard and confirm settlement happens once. Repeat with separate Live credentials and an authorized transaction when verifying the production environment.

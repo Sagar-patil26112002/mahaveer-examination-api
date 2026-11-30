@@ -20,6 +20,9 @@ public class InstituteInvoiceEntity {
     @Column(name = "invoice_number", nullable = false, unique = true, length = 60)
     private String invoiceNumber;
 
+    @Column(name = "gateway_order_id", length = 64, unique = true)
+    private String gatewayOrderId;
+
     @Column(name = "institute_id", nullable = false)
     private Long instituteId;
 

@@ -5,6 +5,9 @@ import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.PhaseDtos.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,7 +19,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.security.MessageDigest;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -28,6 +33,10 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class BillingService {
 
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private final InstituteOperationsService instituteOperationsService;
     private final ExternalProductPlanRepository productRepository;
     private final ExternalOrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
@@ -63,7 +72,7 @@ public class BillingService {
                 .orElseThrow(() -> new IllegalArgumentException("Product not found: " + req.productId()));
 
         return orderRepository.save(ExternalOrderEntity.builder()
-                .orderNumber("ORD-EXT-" + System.currentTimeMillis())
+                .orderNumber("ORD-EXT-" + java.util.UUID.randomUUID().toString().replace("-", ""))
                 .userId(principal.userId())
                 .productId(product.getId())
                 .amountInr(product.getPriceInr())
@@ -77,15 +86,19 @@ public class BillingService {
      * - FAILED/PENDING status never grants paid access.
      * - SUCCESS activates exam_entitlements strictly for the external purchaser.
      */
-    @Transactional
-    public PaymentEntity processExternalPaymentWebhook(PaymentWebhookRequest req) {
+    private PaymentEntity processExternalPaymentWebhook(PaymentWebhookRequest req) {
+        ExternalOrderEntity order = orderRepository.findForUpdateByOrderNumber(req.orderNumber().trim())
+                .orElseThrow(() -> new IllegalArgumentException("Order not found"));
         Optional<PaymentEntity> existing = paymentRepository.findByGatewayRef(req.gatewayRef().trim());
         if (existing.isPresent()) {
+            if (!order.getId().equals(existing.get().getExternalOrderId())) {
+                throw new IllegalArgumentException("Payment already belongs to another record");
+            }
             return existing.get();
         }
-
-        ExternalOrderEntity order = orderRepository.findByOrderNumber(req.orderNumber().trim())
-                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + req.orderNumber()));
+        if ("PAID".equals(order.getStatus())) {
+            throw new IllegalStateException("Order is already paid");
+        }
 
         String status = req.status().trim().toUpperCase();
         PaymentEntity payment = paymentRepository.save(PaymentEntity.builder()
@@ -142,7 +155,7 @@ public class BillingService {
         BigDecimal total = req.pricePerStudentInr().multiply(BigDecimal.valueOf(eligible));
 
         return invoiceRepository.save(InstituteInvoiceEntity.builder()
-                .invoiceNumber("INV-INST-" + System.currentTimeMillis())
+                .invoiceNumber("INV-INST-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 30))
                 .instituteId(instituteId)
                 .billingPeriod(req.billingPeriod().trim())
                 .eligibleStudents(eligible)
@@ -151,17 +164,18 @@ public class BillingService {
                 .build());
     }
 
-    public List<InstituteInvoiceEntity> listInstituteInvoices(Long instituteId) {
+    public List<InstituteInvoiceEntity> listInstituteInvoices(Long instituteId, AuthPrincipal principal) {
+        instituteOperationsService.getWorkspace(instituteId, principal);
         return invoiceRepository.findByInstituteIdOrderByIssuedAtDesc(instituteId);
     }
 
-    private PaymentGatewayConfigEntity getOrCreateGatewayConfig() {
+    private PaymentGatewayConfigEntity getGatewayConfig() {
         return gatewayConfigRepository.findFirstByOrderByIdAsc()
-                .orElseGet(() -> gatewayConfigRepository.save(PaymentGatewayConfigEntity.builder()
+                .orElseGet(() -> PaymentGatewayConfigEntity.builder()
                         .provider("TEST_SANDBOX")
                         .mode("TEST")
                         .isActive(false)
-                        .build()));
+                        .build());
     }
 
     private String maskSecret(String secret) {
@@ -171,7 +185,7 @@ public class BillingService {
     }
 
     public Map<String, Object> getAdminGatewayConfig() {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", cfg.getId());
         out.put("provider", cfg.getProvider());
@@ -188,7 +202,7 @@ public class BillingService {
 
     @Transactional
     public Map<String, Object> updateGatewayConfig(UpdateGatewayConfigRequest req, AuthPrincipal principal) {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
         cfg.setProvider(req.provider().trim().toUpperCase());
         cfg.setMode(req.mode().trim().toUpperCase());
         if (req.keyId() != null) {
@@ -217,7 +231,7 @@ public class BillingService {
     }
 
     public Map<String, Object> getPublicGatewayConfig() {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("provider", cfg.getProvider());
         out.put("mode", cfg.getMode());
@@ -228,19 +242,12 @@ public class BillingService {
 
     @Transactional
     public Map<String, Object> initiateExternalCheckout(CreateExternalOrderRequest req, AuthPrincipal principal) {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
-        if (!Boolean.TRUE.equals(cfg.getIsActive())) {
-            throw new IllegalStateException("Payment gateway is currently disabled by Platform Admin");
-        }
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
+        requireRazorpay(cfg);
         ExternalOrderEntity order = createExternalOrder(req, principal);
         long amountPaise = order.getAmountInr().multiply(BigDecimal.valueOf(100)).longValue();
-        String gatewayOrderId = "sbx_order_" + order.getOrderNumber();
-
-        if ("RAZORPAY".equalsIgnoreCase(cfg.getProvider())
-                && cfg.getKeyId() != null && !cfg.getKeyId().isBlank()
-                && cfg.getKeySecret() != null && !cfg.getKeySecret().isBlank()) {
-            gatewayOrderId = createRazorpayOrder(cfg.getKeyId(), cfg.getKeySecret(), amountPaise, order.getOrderNumber());
-        }
+        String gatewayOrderId = createRazorpayOrder(cfg, amountPaise, order.getOrderNumber());
+        order.setGatewayOrderId(gatewayOrderId);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("orderNumber", order.getOrderNumber());
@@ -254,70 +261,122 @@ public class BillingService {
         return out;
     }
 
-    private String createRazorpayOrder(String keyId, String keySecret, long amountPaise, String receipt) {
+    private void requireRazorpay(PaymentGatewayConfigEntity cfg) {
+        if (!Boolean.TRUE.equals(cfg.getIsActive()) || !"RAZORPAY".equals(cfg.getProvider())
+                || cfg.getKeyId() == null || cfg.getKeyId().isBlank()
+                || cfg.getKeySecret() == null || cfg.getKeySecret().isBlank()) {
+            throw new IllegalStateException("Configure an active Razorpay gateway before accepting payments");
+        }
+    }
+
+    private String createRazorpayOrder(PaymentGatewayConfigEntity cfg, long amountPaise, String receipt) {
+        String body = JSON.writeValueAsString(Map.of("amount", amountPaise, "currency", "INR", "receipt", receipt));
+        String orderId = razorpayRequest(cfg, "orders", body).path("id").asText();
+        if (!orderId.matches("order_[A-Za-z0-9]+")) {
+            throw new IllegalStateException("Razorpay response did not contain a valid order ID");
+        }
+        return orderId;
+    }
+
+    private JsonNode razorpayRequest(PaymentGatewayConfigEntity cfg, String path, String body) {
+        String credentials = cfg.getKeyId() + ":" + cfg.getKeySecret();
+        String auth = Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("https://api.razorpay.com/v1/" + path))
+                .timeout(Duration.ofSeconds(15)).header("Authorization", "Basic " + auth);
+        if (body != null) {
+            request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        }
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            String body = String.format(
-                    "{\"amount\":%d,\"currency\":\"INR\",\"receipt\":\"%s\"}",
-                    amountPaise, receipt
-            );
-            HttpRequest httpReq = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.razorpay.com/v1/orders"))
-                    .header("Authorization", "Basic " + auth)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            HttpResponse<String> resp = HttpClient.newHttpClient().send(httpReq, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                throw new IllegalStateException("Razorpay order creation failed (HTTP " + resp.statusCode() + "): " + resp.body());
+            HttpResponse<String> response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new IllegalStateException("Razorpay request failed (HTTP " + response.statusCode() + ")");
             }
-            // Extract "id":"order_..."
-            String json = resp.body();
-            int idx = json.indexOf("\"id\"");
-            if (idx >= 0) {
-                int q1 = json.indexOf('"', json.indexOf(':', idx) + 1);
-                int q2 = json.indexOf('"', q1 + 1);
-                if (q1 >= 0 && q2 > q1) {
-                    return json.substring(q1 + 1, q2);
-                }
-            }
-            throw new IllegalStateException("Razorpay response missing order id");
-        } catch (IllegalStateException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new IllegalStateException("Unable to reach Razorpay API: " + ex.getMessage());
+            return JSON.readTree(response.body());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Razorpay request interrupted", ex);
+        } catch (java.io.IOException ex) {
+            throw new IllegalStateException("Unable to reach Razorpay", ex);
+        }
+    }
+
+    private JsonNode fetchGatewayRecord(PaymentGatewayConfigEntity cfg, String collection, String id, String prefix) {
+        if (!id.matches(prefix + "[A-Za-z0-9]+")) {
+            throw new IllegalArgumentException("Invalid Razorpay identifier");
+        }
+        return razorpayRequest(cfg, collection + "/" + id, null);
+    }
+
+    private void verifyCapturedPayment(JsonNode payment, String orderId, BigDecimal amountInr) {
+        if (!orderId.equals(payment.path("order_id").asText())
+                || !"captured".equals(payment.path("status").asText())
+                || !"INR".equals(payment.path("currency").asText())
+                || payment.path("amount").asLong(-1) != amountInr.movePointRight(2).longValueExact()) {
+            throw new IllegalArgumentException("Razorpay payment is not captured for this order and amount");
+        }
+    }
+
+    private void verifyCheckoutSignature(PaymentGatewayConfigEntity cfg, VerifyGatewayPaymentRequest req,
+                                         String gatewayOrderId, BigDecimal amountInr) {
+        requireRazorpay(cfg);
+        if (!req.gatewayOrderId().equals(gatewayOrderId)) {
+            throw new IllegalArgumentException("Razorpay order belongs to another checkout");
+        }
+        byte[] signed = (gatewayOrderId + "|" + req.gatewayPaymentId()).getBytes(StandardCharsets.UTF_8);
+        if (!matchesSignature(signed, cfg.getKeySecret(), req.gatewaySignature())) {
+            throw new AccessDeniedException("Invalid Razorpay checkout signature");
+        }
+        JsonNode payment = fetchGatewayRecord(cfg, "payments", req.gatewayPaymentId(), "pay_");
+        verifyCapturedPayment(payment, req.gatewayOrderId(), amountInr);
+    }
+
+    @Transactional
+    public PaymentEntity verifyExternalGatewayPayment(VerifyGatewayPaymentRequest req, AuthPrincipal principal) {
+        ExternalOrderEntity order = orderRepository.findForUpdateByOrderNumber(req.orderNumber().trim())
+                .orElseThrow(() -> new IllegalArgumentException("Order not found"));
+        if (!order.getUserId().equals(principal.userId())) {
+            throw new AccessDeniedException("Order does not belong to this account");
+        }
+        verifyCheckoutSignature(getGatewayConfig(), req, order.getGatewayOrderId(), order.getAmountInr());
+        return processExternalPaymentWebhook(new PaymentWebhookRequest(
+                order.getOrderNumber(), req.gatewayPaymentId(), "SUCCESS"));
+    }
+
+    @Transactional
+    public void handleRazorpayWebhook(byte[] body, String signature) {
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
+        requireRazorpay(cfg);
+        if (!matchesSignature(body, cfg.getWebhookSecret(), signature)) {
+            throw new AccessDeniedException("Invalid Razorpay webhook signature");
+        }
+        JsonNode event = JSON.readTree(body);
+        if (!"payment.captured".equals(event.path("event").asText())) return;
+
+        JsonNode payment = event.path("payload").path("payment").path("entity");
+        String orderId = payment.path("order_id").asText();
+        String paymentId = payment.path("id").asText();
+        if (!paymentId.matches("pay_[A-Za-z0-9]+")) {
+            throw new IllegalArgumentException("Invalid Razorpay payment identifier");
+        }
+        Optional<ExternalOrderEntity> externalOrder = orderRepository.findForUpdateByGatewayOrderId(orderId);
+        if (externalOrder.isPresent()) {
+            verifyCapturedPayment(payment, orderId, externalOrder.get().getAmountInr());
+            processExternalPaymentWebhook(new PaymentWebhookRequest(externalOrder.get().getOrderNumber(), paymentId, "SUCCESS"));
+            return;
+        }
+        Optional<InstituteInvoiceEntity> invoice = invoiceRepository.findForUpdateByGatewayOrderId(orderId);
+        if (invoice.isPresent()) {
+            verifyCapturedPayment(payment, orderId, invoice.get().getAmountInr());
+            recordInstitutePayment(invoice.get(), paymentId, cfg, null);
         }
     }
 
     @Transactional
-    public PaymentEntity verifyExternalGatewayPayment(VerifyGatewayPaymentRequest req) {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
-        String requestedStatus = req.status() != null ? req.status().trim().toUpperCase() : "SUCCESS";
-
-        if ("FAILED".equals(requestedStatus)) {
-            return processExternalPaymentWebhook(new PaymentWebhookRequest(req.orderNumber(), req.gatewayPaymentId(), "FAILED"));
-        }
-
-        if ("RAZORPAY".equalsIgnoreCase(cfg.getProvider())) {
-            if (cfg.getKeySecret() == null || cfg.getKeySecret().isBlank() || req.gatewaySignature() == null) {
-                throw new IllegalArgumentException("Missing Razorpay signature or key secret");
-            }
-            String expected = hmacSha256Hex(req.gatewayOrderId() + "|" + req.gatewayPaymentId(), cfg.getKeySecret());
-            if (!expected.equalsIgnoreCase(req.gatewaySignature().trim())) {
-                throw new IllegalArgumentException("Invalid Razorpay payment signature");
-            }
-        }
-
-        return processExternalPaymentWebhook(new PaymentWebhookRequest(req.orderNumber(), req.gatewayPaymentId(), "SUCCESS"));
-    }
-
-    @Transactional
-    public Map<String, Object> initiateInstituteInvoiceCheckout(Long instituteId, String invoiceNumber) {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
-        if (!Boolean.TRUE.equals(cfg.getIsActive())) {
-            throw new IllegalStateException("Payment gateway is currently disabled by Platform Admin");
-        }
-        InstituteInvoiceEntity inv = invoiceRepository.findByInvoiceNumber(invoiceNumber.trim())
+    public Map<String, Object> initiateInstituteInvoiceCheckout(Long instituteId, String invoiceNumber, AuthPrincipal principal) {
+        instituteOperationsService.getWorkspace(instituteId, principal);
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
+        requireRazorpay(cfg);
+        InstituteInvoiceEntity inv = invoiceRepository.findForUpdateByInvoiceNumber(invoiceNumber.trim())
                 .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceNumber));
         if (!inv.getInstituteId().equals(instituteId)) {
             throw new IllegalArgumentException("Invoice does not belong to institute " + instituteId);
@@ -327,11 +386,10 @@ public class BillingService {
         }
 
         long amountPaise = inv.getAmountInr().multiply(BigDecimal.valueOf(100)).longValue();
-        String gatewayOrderId = "sbx_inv_" + inv.getInvoiceNumber();
-        if ("RAZORPAY".equalsIgnoreCase(cfg.getProvider())
-                && cfg.getKeyId() != null && !cfg.getKeyId().isBlank()
-                && cfg.getKeySecret() != null && !cfg.getKeySecret().isBlank()) {
-            gatewayOrderId = createRazorpayOrder(cfg.getKeyId(), cfg.getKeySecret(), amountPaise, inv.getInvoiceNumber());
+        String gatewayOrderId = inv.getGatewayOrderId();
+        if (gatewayOrderId == null) {
+            gatewayOrderId = createRazorpayOrder(cfg, amountPaise, inv.getInvoiceNumber());
+            inv.setGatewayOrderId(gatewayOrderId);
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -353,32 +411,34 @@ public class BillingService {
             VerifyGatewayPaymentRequest req,
             AuthPrincipal principal
     ) {
-        Optional<PaymentEntity> existing = paymentRepository.findByGatewayRef(req.gatewayPaymentId().trim());
-        InstituteInvoiceEntity inv = invoiceRepository.findByInvoiceNumber(invoiceNumber.trim())
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceNumber));
+        instituteOperationsService.getWorkspace(instituteId, principal);
+        InstituteInvoiceEntity inv = invoiceRepository.findForUpdateByInvoiceNumber(invoiceNumber.trim())
+                .orElseThrow(() -> new IllegalArgumentException("Invoice not found"));
         if (!inv.getInstituteId().equals(instituteId)) {
-            throw new IllegalArgumentException("Invoice does not belong to institute " + instituteId);
+            throw new AccessDeniedException("Invoice belongs to another institute");
         }
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
+        verifyCheckoutSignature(cfg, req, inv.getGatewayOrderId(), inv.getAmountInr());
+        return recordInstitutePayment(inv, req.gatewayPaymentId(), cfg, principal);
+    }
+
+    private InstituteInvoiceEntity recordInstitutePayment(InstituteInvoiceEntity inv, String paymentId,
+                                                          PaymentGatewayConfigEntity cfg, AuthPrincipal principal) {
+        Optional<PaymentEntity> existing = paymentRepository.findByGatewayRef(paymentId);
         if (existing.isPresent()) {
+            if (!inv.getId().equals(existing.get().getInvoiceId())) {
+                throw new IllegalArgumentException("Payment already belongs to another record");
+            }
             return inv;
         }
-
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
-        if ("RAZORPAY".equalsIgnoreCase(cfg.getProvider())) {
-            if (cfg.getKeySecret() == null || cfg.getKeySecret().isBlank() || req.gatewaySignature() == null) {
-                throw new IllegalArgumentException("Missing Razorpay signature or key secret");
-            }
-            String expected = hmacSha256Hex(req.gatewayOrderId() + "|" + req.gatewayPaymentId(), cfg.getKeySecret());
-            if (!expected.equalsIgnoreCase(req.gatewaySignature().trim())) {
-                throw new IllegalArgumentException("Invalid Razorpay payment signature");
-            }
+        if ("PAID".equals(inv.getStatus())) {
+            throw new IllegalStateException("Invoice is already paid");
         }
-
         paymentRepository.save(PaymentEntity.builder()
                 .payerType("INSTITUTE")
-                .payerId(instituteId)
+                .payerId(inv.getInstituteId())
                 .invoiceId(inv.getId())
-                .gatewayRef(req.gatewayPaymentId().trim())
+                .gatewayRef(paymentId)
                 .amountInr(inv.getAmountInr())
                 .status("SUCCESS")
                 .build());
@@ -388,7 +448,7 @@ public class BillingService {
 
         auditLogRepository.save(AuditLogEntity.builder()
                 .actorUserId(principal != null ? principal.userId() : null)
-                .actorRole(principal != null ? principal.role().name() : "INSTITUTE_ADMIN")
+                .actorRole(principal != null ? principal.role().name() : "SYSTEM")
                 .actionType("INSTITUTE_INVOICE_PAID")
                 .scope("Billing")
                 .detail("Institute invoice " + inv.getInvoiceNumber() + " paid via " + cfg.getProvider())
@@ -396,26 +456,16 @@ public class BillingService {
         return saved;
     }
 
-    public boolean verifyWebhookSignature(String rawBody, String signatureHeader) {
-        PaymentGatewayConfigEntity cfg = getOrCreateGatewayConfig();
-        if (cfg.getWebhookSecret() == null || cfg.getWebhookSecret().isBlank()) return false;
-        if (signatureHeader == null || signatureHeader.isBlank()) return false;
-        String expected = hmacSha256Hex(rawBody, cfg.getWebhookSecret());
-        return expected.equalsIgnoreCase(signatureHeader.trim());
-    }
-
-    private String hmacSha256Hex(String payload, String secret) {
+    private boolean matchesSignature(byte[] payload, String secret, String signature) {
+        if (secret == null || secret.isBlank() || signature == null || !signature.matches("[0-9a-fA-F]{64}")) {
+            return false;
+        }
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] raw = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(raw.length * 2);
-            for (byte b : raw) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("HMAC calculation failed", e);
+            return MessageDigest.isEqual(mac.doFinal(payload), java.util.HexFormat.of().parseHex(signature));
+        } catch (java.security.GeneralSecurityException ex) {
+            throw new IllegalStateException("HMAC calculation failed", ex);
         }
     }
 }
