@@ -21,8 +21,8 @@ public class ExamEngineController {
 
     @GetMapping("/tests")
     @PreAuthorize("isAuthenticated()")
-    public java.util.List<java.util.Map<String, Object>> listTests() {
-        return service.listAllTests();
+    public java.util.List<java.util.Map<String, Object>> listTests(@AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listTests(principal);
     }
 
     @GetMapping("/exams/attempts/me")
@@ -48,13 +48,14 @@ public class ExamEngineController {
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
     public ExamAssignmentEntity assignTest(
             @PathVariable Long instituteId,
-            @Valid @RequestBody AssignTestRequest request
+            @Valid @RequestBody AssignTestRequest request,
+            @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return service.assignTestToBatch(instituteId, request);
+        return service.assignTestToBatch(instituteId, request, principal);
     }
 
     @PostMapping("/exams/tests/{testId}/start")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
     public StartAttemptResponse startAttempt(
             @PathVariable Long testId,
             @AuthenticationPrincipal AuthPrincipal principal

@@ -68,6 +68,7 @@ public class PhaseDtos {
             @NotBlank String topic,
             @NotBlank String difficulty,
             boolean isPyq,
+            Boolean practiceOnly,
             String pyqTag,
             String sourceRef,
             @NotBlank String stem,
@@ -85,7 +86,7 @@ public class PhaseDtos {
             String subtitle,
             @NotBlank String examCode,
             @NotBlank String category,
-            @NotNull Integer durationMinutes,
+            @NotNull @jakarta.validation.constraints.Positive Integer durationMinutes,
             BigDecimal correctMarks,
             BigDecimal incorrectMarks,
             @NotBlank String accessScope,
@@ -105,6 +106,7 @@ public class PhaseDtos {
             Long testId,
             String title,
             Integer durationMinutes,
+            java.time.Instant expiresAt,
             List<QuestionPayload> questions
     ) {}
 
@@ -112,6 +114,10 @@ public class PhaseDtos {
             Long questionId,
             String code,
             String stem,
+            String subject,
+            String chapter,
+            String difficulty,
+            String pyqTag,
             Map<String, String> options
     ) {}
 
@@ -134,6 +140,15 @@ public class PhaseDtos {
     ) {}
 
     // Phase 7 & 8: Billing & Webhooks
+    public record CreateExternalProductRequest(
+            @NotBlank @jakarta.validation.constraints.Size(max = 200) String title,
+            @NotBlank String productType,
+            @NotBlank @jakarta.validation.constraints.Size(max = 60) String examCode,
+            @NotNull @jakarta.validation.constraints.DecimalMin("1.00")
+            @jakarta.validation.constraints.Digits(integer = 10, fraction = 2) BigDecimal priceInr,
+            @NotNull @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(3650) Integer validityDays
+    ) {}
+
     public record CreateExternalOrderRequest(@NotNull Long productId) {}
 
     public record PaymentWebhookRequest(

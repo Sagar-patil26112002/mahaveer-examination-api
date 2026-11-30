@@ -15,11 +15,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class ExamEngineService {
 
+    private final InstituteOperationsService instituteOperationsService;
+    private final UserRepository userRepository;
+    private final InstituteFacultyRepository facultyRepository;
+    private final InstituteRepository instituteRepository;
+    private final BatchRepository batchRepository;
+    private final SubjectRepository subjectRepository;
     private final TestRepository testRepository;
     private final TestQuestionRepository testQuestionRepository;
     private final QuestionRepository questionRepository;
@@ -32,9 +40,15 @@ public class ExamEngineService {
     private final StudentAnswerRepository answerRepository;
     private final AuditLogRepository auditLogRepository;
 
-    public List<Map<String, Object>> listAllTests() {
+    public List<Map<String, Object>> listTests(AuthPrincipal principal) {
+        RoleType role = principal.role();
+        List<InstituteEnrollmentEntity> enrollments = role == RoleType.INSTITUTE_STUDENT
+                ? activeEnrollments(principal.userId()) : List.of();
+        Set<Long> staffInstitutes = staffInstituteIds(principal);
         List<Map<String, Object>> out = new ArrayList<>();
         for (TestEntity t : testRepository.findAll()) {
+            List<ExamAssignmentEntity> assignments = assignmentsForCatalog(t, role, enrollments, staffInstitutes);
+            if (assignments == null) continue;
             List<Long> qIds = testQuestionRepository.findByTestIdOrderBySortOrderAsc(t.getId()).stream()
                     .map(TestQuestionEntity::getQuestionId)
                     .toList();
@@ -51,7 +65,7 @@ public class ExamEngineService {
             row.put("accessScope", t.getAccessScope());
             row.put("priceInr", t.getPriceInr());
             row.put("attemptLimit", t.getAttemptLimit());
-            List<Long> assignedBatchIds = assignmentRepository.findByTestId(t.getId()).stream()
+            List<Long> assignedBatchIds = assignments.stream()
                     .map(ExamAssignmentEntity::getBatchId)
                     .filter(java.util.Objects::nonNull)
                     .distinct()
@@ -63,10 +77,67 @@ public class ExamEngineService {
         return out;
     }
 
+    private List<ExamAssignmentEntity> assignmentsForCatalog(TestEntity test, RoleType role,
+            List<InstituteEnrollmentEntity> enrollments, Set<Long> staffInstitutes) {
+        if (role == RoleType.PLATFORM_ADMIN) return assignmentRepository.findByTestId(test.getId());
+
+        String scope = test.getAccessScope();
+        Long owner = test.getOwnerInstituteId();
+        boolean publicDemo = owner == null && "FREE_DEMO".equals(scope);
+        boolean shared = owner == null && "SHARED_PLATFORM".equals(scope);
+        if (role == RoleType.EXTERNAL_STUDENT) {
+            return publicDemo || shared || (owner == null && "EXTERNAL_PAID".equals(scope)) ? List.of() : null;
+        }
+        if (role == RoleType.INSTITUTE_STUDENT) {
+            if (publicDemo || (shared && !enrollments.isEmpty())) return List.of();
+            if (!"INSTITUTE_ASSIGNED".equals(scope)) return null;
+            return matchingAssignment(test, enrollments).map(List::of).orElse(null);
+        }
+        if (owner != null && !staffInstitutes.contains(owner)) return null;
+        List<ExamAssignmentEntity> scopedAssignments = assignmentRepository.findByTestId(test.getId()).stream()
+                .filter(assignment -> staffInstitutes.contains(assignment.getInstituteId())).toList();
+        if (owner == null && !publicDemo && !shared
+                && (!"INSTITUTE_ASSIGNED".equals(scope) || scopedAssignments.isEmpty())) return null;
+        return scopedAssignments;
+    }
+
+    private Set<Long> staffInstituteIds(AuthPrincipal principal) {
+        if (principal.role() == RoleType.INSTITUTE_ADMIN) {
+            return instituteRepository.findByPrimaryAdminUserIdAndStatus(principal.userId(), "ACTIVE").stream()
+                    .map(InstituteEntity::getId).collect(Collectors.toSet());
+        }
+        if (principal.role() != RoleType.INSTITUTE_TEACHER) return Set.of();
+
+        var instituteIds = facultyRepository.findByUserIdAndStatus(principal.userId(), "ACTIVE").stream()
+                .map(InstituteFacultyEntity::getInstituteId).toList();
+        return instituteRepository.findAllById(instituteIds).stream()
+                .filter(institute -> "ACTIVE".equals(institute.getStatus()))
+                .map(InstituteEntity::getId).collect(Collectors.toSet());
+    }
+
+    private List<InstituteEnrollmentEntity> activeEnrollments(Long userId) {
+        return enrollmentRepository.findByUserIdAndStatus(userId, "ACTIVE").stream()
+                .filter(enrollment -> instituteRepository.findById(enrollment.getInstituteId())
+                        .filter(institute -> "ACTIVE".equals(institute.getStatus())).isPresent())
+                .toList();
+    }
+
+    private java.util.Optional<ExamAssignmentEntity> matchingAssignment(TestEntity test,
+            List<InstituteEnrollmentEntity> enrollments) {
+        return enrollments.stream()
+                .filter(enrollment -> test.getOwnerInstituteId() == null
+                        || test.getOwnerInstituteId().equals(enrollment.getInstituteId()))
+                .flatMap(enrollment -> assignmentRepository.findByTestIdAndInstituteId(test.getId(), enrollment.getInstituteId())
+                        .stream().filter(assignment -> assignment.getBatchId() == null || batchStudentRepository
+                                .existsByBatchIdAndEnrollmentId(assignment.getBatchId(), enrollment.getId())))
+                .findFirst();
+    }
+
     public List<Map<String, Object>> listMyAttempts(Long userId) {
         List<TestAttemptEntity> attempts = attemptRepository.findByUserIdOrderByStartedAtDesc(userId);
         List<Map<String, Object>> out = new ArrayList<>();
         for (TestAttemptEntity a : attempts) {
+            if (!"SUBMITTED".equals(a.getStatus())) continue;
             TestEntity test = testRepository.findById(a.getTestId()).orElse(null);
             List<StudentAnswerEntity> answers = answerRepository.findByAttemptId(a.getId());
             int totalTimeSec = answers.stream()
@@ -79,6 +150,16 @@ public class ExamEngineService {
                 rec.put("selectedOption", ans.getSelectedOption());
                 rec.put("paletteState", ans.getPaletteState());
                 rec.put("timeSpentSec", ans.getTimeSpentSec());
+                questionRepository.findById(ans.getQuestionId()).ifPresent(question -> {
+                    Map<String, Object> review = new LinkedHashMap<>();
+                    review.put("id", question.getId());
+                    review.put("subject", subjectName(question));
+                    review.put("chapter", question.getChapter());
+                    review.put("stem", question.getStem());
+                    review.put("correctOption", question.getCorrectOption());
+                    review.put("explanation", question.getExplanation());
+                    rec.put("review", review);
+                });
                 records.add(rec);
             }
             Map<String, Object> row = new LinkedHashMap<>();
@@ -101,8 +182,25 @@ public class ExamEngineService {
         return out;
     }
 
+    private String subjectName(QuestionEntity question) {
+        return subjectRepository.findById(question.getSubjectId()).map(SubjectEntity::getName).orElse("General");
+    }
+
     @Transactional
     public TestEntity createTest(CreateTestRequest req, AuthPrincipal principal) {
+        String scope = req.accessScope().trim().toUpperCase(java.util.Locale.ROOT);
+        if (principal.role() != RoleType.PLATFORM_ADMIN
+                && (req.ownerInstituteId() == null || !"INSTITUTE_ASSIGNED".equals(scope))) {
+            throw new AccessDeniedException("Institute staff can create only institute-assigned tests");
+        }
+        if (req.ownerInstituteId() != null) {
+            instituteOperationsService.requireActiveInstituteAccess(req.ownerInstituteId(), principal);
+        }
+        var questions = questionRepository.findAllById(req.questionIds());
+        if (questions.size() != req.questionIds().size()
+                || questions.stream().anyMatch(q -> q.isPracticeOnly() || !"PUBLISHED".equals(q.getQaStatus()))) {
+            throw new IllegalArgumentException("Select distinct published exam questions");
+        }
         TestEntity test = testRepository.save(TestEntity.builder()
                 .title(req.title().trim())
                 .subtitle(req.subtitle())
@@ -111,7 +209,7 @@ public class ExamEngineService {
                 .durationMinutes(req.durationMinutes())
                 .correctMarks(req.correctMarks() != null ? req.correctMarks() : new BigDecimal("4.00"))
                 .incorrectMarks(req.incorrectMarks() != null ? req.incorrectMarks() : new BigDecimal("-1.00"))
-                .accessScope(req.accessScope().trim().toUpperCase())
+                .accessScope(scope)
                 .priceInr(req.priceInr())
                 .attemptLimit(req.attemptLimit() != null ? req.attemptLimit() : 1)
                 .ownerInstituteId(req.ownerInstituteId())
@@ -129,7 +227,19 @@ public class ExamEngineService {
     }
 
     @Transactional
-    public ExamAssignmentEntity assignTestToBatch(Long instituteId, AssignTestRequest req) {
+    public ExamAssignmentEntity assignTestToBatch(Long instituteId, AssignTestRequest req, AuthPrincipal principal) {
+        instituteOperationsService.requireActiveInstituteAccess(instituteId, principal);
+        if (req.batchId() != null && !batchRepository.existsByIdAndInstituteId(req.batchId(), instituteId)) {
+            throw new AccessDeniedException("Batch belongs to another institute");
+        }
+        TestEntity test = testRepository.findById(req.testId())
+                .orElseThrow(() -> new IllegalArgumentException("Test not found"));
+        Long owner = test.getOwnerInstituteId();
+        boolean shared = "SHARED_PLATFORM".equals(test.getAccessScope()) || "FREE_DEMO".equals(test.getAccessScope());
+        if ((owner != null && !owner.equals(instituteId))
+                || (owner == null && !shared && principal.role() != RoleType.PLATFORM_ADMIN)) {
+            throw new AccessDeniedException("Test cannot be assigned by this institute");
+        }
         return assignmentRepository.save(ExamAssignmentEntity.builder()
                 .testId(req.testId())
                 .instituteId(instituteId)
@@ -142,6 +252,9 @@ public class ExamEngineService {
      */
     @Transactional
     public StartAttemptResponse startAttempt(Long testId, AuthPrincipal principal) {
+        // Serialize the count and insert for this student before reading any attempt rows.
+        userRepository.findForUpdateById(principal.userId())
+                .orElseThrow(() -> new AccessDeniedException("Student account is unavailable"));
         TestEntity test = testRepository.findById(testId)
                 .orElseThrow(() -> new IllegalArgumentException("Test not found: " + testId));
 
@@ -154,45 +267,37 @@ public class ExamEngineService {
         Long assignmentId = null;
         String scope = test.getAccessScope();
 
-        if ("FREE_DEMO".equals(scope)) {
-            // Public free demo accessible to authenticated users
+        Long owner = test.getOwnerInstituteId();
+        if (owner == null && "FREE_DEMO".equals(scope)) {
+            // Free catalog tests do not require an entitlement.
         } else if (principal.role() == RoleType.EXTERNAL_STUDENT) {
+            if (owner != null || !("EXTERNAL_PAID".equals(scope) || "SHARED_PLATFORM".equals(scope))) {
+                throw new AccessDeniedException("This exam is unavailable to external students");
+            }
+            List<ExamEntitlementEntity> current = entitlementRepository.findCurrentByUserId(principal.userId(), Instant.now());
+            entitlementId = current.stream().filter(entitlement -> testId.equals(entitlement.getTestId()))
+                    .findFirst()
+                    .or(() -> current.stream().filter(entitlement -> entitlement.getTestId() == null
+                            && test.getExamCode().equals(entitlement.getExamCode())).findFirst())
+                    .map(ExamEntitlementEntity::getId)
+                    .orElseThrow(() -> new AccessDeniedException("Purchase or active subscription required to access this test"));
+        } else {
+            List<InstituteEnrollmentEntity> enrollments = activeEnrollments(principal.userId());
             if ("INSTITUTE_ASSIGNED".equals(scope)) {
-                throw new AccessDeniedException("Institute-only exam cannot be accessed by external student (ACCESS-03)");
-            }
-            ExamEntitlementEntity ent = entitlementRepository
-                    .findFirstByUserIdAndTestIdAndStatus(principal.userId(), testId, "ACTIVE")
-                    .or(() -> entitlementRepository.findFirstByUserIdAndExamCodeAndStatus(principal.userId(), test.getExamCode(), "ACTIVE"))
-                    .orElseThrow(() -> new AccessDeniedException("Purchase or active subscription required to access this test (ACCESS-02)"));
-            if (ent.getValidUntil() != null && ent.getValidUntil().isBefore(Instant.now())) {
-                throw new AccessDeniedException("External entitlement has expired");
-            }
-            entitlementId = ent.getId();
-        } else if (principal.role() == RoleType.INSTITUTE_STUDENT) {
-            List<InstituteEnrollmentEntity> enrollments = enrollmentRepository.findByUserIdAndStatus(principal.userId(), "ACTIVE");
-            if (enrollments.isEmpty()) {
-                throw new AccessDeniedException("No active institute enrollment found (ACCESS-01)");
-            }
-            InstituteEnrollmentEntity activeEnrollment = enrollments.get(0);
-            List<ExamAssignmentEntity> assignments = assignmentRepository.findByTestIdAndInstituteId(testId, activeEnrollment.getInstituteId());
-            if ("INSTITUTE_ASSIGNED".equals(scope) && assignments.isEmpty()) {
-                throw new AccessDeniedException("Test is not assigned to your institute or batch (ACCESS-01)");
-            }
-            if (!assignments.isEmpty()) {
-                ExamAssignmentEntity matched = assignments.get(0);
-                if (matched.getBatchId() != null) {
-                    boolean inBatch = batchStudentRepository.existsByBatchIdAndEnrollmentId(matched.getBatchId(), activeEnrollment.getId());
-                    if (!inBatch) {
-                        throw new AccessDeniedException("Student is not a member of the assigned batch (ACCESS-01)");
-                    }
-                }
-                assignmentId = matched.getId();
+                assignmentId = matchingAssignment(test, enrollments).map(ExamAssignmentEntity::getId)
+                        .orElseThrow(() -> new AccessDeniedException("An active exam assignment is required"));
+            } else if (owner != null || !"SHARED_PLATFORM".equals(scope) || enrollments.isEmpty()) {
+                throw new AccessDeniedException("This exam is unavailable for your enrollments");
             }
         }
 
+        Instant startedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant expiresAt = startedAt.plusSeconds(60L * test.getDurationMinutes());
         TestAttemptEntity attempt = attemptRepository.save(TestAttemptEntity.builder()
                 .testId(testId)
                 .userId(principal.userId())
+                .startedAt(startedAt)
+                .expiresAt(expiresAt)
                 .entitlementId(entitlementId)
                 .assignmentId(assignmentId)
                 .status("IN_PROGRESS")
@@ -206,7 +311,7 @@ public class ExamEngineService {
             for (QuestionOptionEntity o : optionRepository.findByQuestionIdOrderByOptionKeyAsc(q.getId())) {
                 opts.put(o.getOptionKey(), o.getOptionText());
             }
-            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), opts));
+            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), subjectName(q), q.getChapter(), q.getDifficulty(), q.getPyqTag(), opts));
         }
 
         auditLogRepository.save(AuditLogEntity.builder()
@@ -217,18 +322,22 @@ public class ExamEngineService {
                 .detail("Started attempt " + attempt.getId() + " for test " + testId)
                 .build());
 
-        return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(), test.getDurationMinutes(), payloads);
+        return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(), test.getDurationMinutes(), expiresAt, payloads);
     }
 
     @Transactional
     public SubmitAttemptResponse submitAttempt(Long attemptId, SubmitAttemptRequest req, AuthPrincipal principal) {
-        TestAttemptEntity attempt = attemptRepository.findById(attemptId)
+        TestAttemptEntity attempt = attemptRepository.findForUpdateById(attemptId)
                 .orElseThrow(() -> new IllegalArgumentException("Attempt not found: " + attemptId));
         if (!attempt.getUserId().equals(principal.userId())) {
             throw new AccessDeniedException("Cannot submit another student's attempt");
         }
         if ("SUBMITTED".equals(attempt.getStatus())) {
             throw new IllegalStateException("Attempt already submitted");
+        }
+
+        if (!Instant.now().isBefore(attempt.getExpiresAt())) {
+            throw new IllegalStateException("Exam submission deadline has passed");
         }
 
         TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();

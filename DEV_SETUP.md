@@ -11,6 +11,10 @@ Use a fresh MySQL database for shared development. Configure the deployed API an
 
 Start the API against a fresh MySQL schema to apply V1__init_schema.sql. Use V2 and later migrations for changes after the first release. Existing development schemas with the earlier Flyway history require a separate migration plan or a fresh schema.
 
+## Create first-release content
+
+Create an exam track, then author and publish questions. Use **Practice only** for questions whose answers students can see during practice. Exam builders accept published exam questions. In **Dual Revenue Ledger**, publish a test series for the exam track to populate the student store.
+
 ## Razorpay end-to-end verification
 
 Use Razorpay Test mode in the dev portal first. Enter credentials through the Platform Admin gateway settings. Configure Razorpay to send payment.captured events to the deployed API at /api/v1/billing/webhooks/razorpay. The configured webhook secret must match on both sides.

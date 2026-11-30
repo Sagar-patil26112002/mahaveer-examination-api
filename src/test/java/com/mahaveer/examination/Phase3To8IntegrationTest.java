@@ -1,6 +1,5 @@
 package com.mahaveer.examination;
 
-import com.mahaveer.examination.entity.ExternalProductPlanEntity;
 import com.mahaveer.examination.entity.PaymentGatewayConfigEntity;
 import com.mahaveer.examination.repository.ExternalOrderRepository;
 import com.mahaveer.examination.repository.InstituteInvoiceRepository;
@@ -9,7 +8,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
-import com.mahaveer.examination.repository.ExternalProductPlanRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,7 +16,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import java.math.BigDecimal;
+import java.time.Instant;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -31,7 +30,7 @@ class Phase3To8IntegrationTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private ExternalProductPlanRepository productRepository;
+    private JdbcTemplate jdbc;
 
     @Autowired
     private ExternalOrderRepository orderRepository;
@@ -155,6 +154,57 @@ class Phase3To8IntegrationTest {
                 .andReturn();
         String instTestId = instTestRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
 
+        String assignment = "{\"testId\":" + instTestId + ",\"batchId\":" + batchId + "}";
+        mockMvc.perform(post("/api/v1/institutes/" + instAId + "/assignments")
+                        .header("Authorization", "Bearer " + instBToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(assignment))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/institutes/" + instAId + "/assignments")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(assignment))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/v1/questions").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/questions/practice").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+
+        var practiceResponse = mockMvc.perform(post("/api/v1/questions")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload.replace("PHY-E2E-001", "PHY-PRACTICE-001")
+                                .replace("\"isPyq\": true,", "\"isPyq\": true, \"practiceOnly\": true,")))
+                .andExpect(status().isCreated()).andReturn();
+        long practiceId = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(practiceResponse.getResponse().getContentAsString()).path("id").asLong();
+        mockMvc.perform(patch("/api/v1/questions/" + practiceId + "/status")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"qaStatus\":\"PUBLISHED\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/questions/practice").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].correctOption").value("B"));
+        mockMvc.perform(post("/api/v1/tests")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"Invalid Test","examCode":"NEET","category":"Mock","durationMinutes":30,
+                                "accessScope":"FREE_DEMO","questionIds":[%d]}
+                                """.formatted(practiceId)))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.title == 'Sankalp Batch Test')]").isEmpty())
+                .andExpect(jsonPath("$[?(@.title == 'NEET Paid Mock')]").isNotEmpty());
+        mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.title == 'Sankalp Batch Test')]").isEmpty());
+        mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.title == 'Sankalp Batch Test')]").isNotEmpty());
+
         // 9. ACCESS-02 & ACCESS-03: Unpaid external student blocked from both
         mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
                         .header("Authorization", "Bearer " + extToken))
@@ -164,18 +214,31 @@ class Phase3To8IntegrationTest {
                 .andExpect(status().isForbidden());
 
         // 10. PAY-01 & PAY-02: Order + Failed webhook (no access) + Success webhook + Duplicate webhook (idempotent)
-        ExternalProductPlanEntity product = productRepository.save(ExternalProductPlanEntity.builder()
-                .title("NEET Mock Pack")
-                .productType("SINGLE_MOCK")
-                .examCode("NEET")
-                .priceInr(new BigDecimal("149.00"))
-                .validityDays(30)
-                .build());
+        mockMvc.perform(post("/api/v1/exams")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"code":"NEET","name":"NEET","category":"Entrance","subjects":["Physics"]}
+                                """))
+                .andExpect(status().isCreated());
+        String plan = """
+                {"title":"NEET Test Series","productType":"TEST_SERIES","examCode":"NEET","priceInr":149,"validityDays":30}
+                """;
+        mockMvc.perform(post("/api/v1/billing/external/products")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(plan))
+                .andExpect(status().isForbidden());
+        var productResult = mockMvc.perform(post("/api/v1/billing/external/products")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(plan))
+                .andExpect(status().isCreated()).andReturn();
+        long productId = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(productResult.getResponse().getContentAsString()).path("id").asLong();
 
         MvcResult ord1 = mockMvc.perform(post("/api/v1/billing/external/orders")
                         .header("Authorization", "Bearer " + extToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\":" + product.getId() + "}"))
+                        .content("{\"productId\":" + productId + "}"))
                 .andExpect(status().isCreated())
                 .andReturn();
         String ordNum1 = ord1.getResponse().getContentAsString().split("\"orderNumber\":\"")[1].split("\"")[0];
@@ -224,6 +287,16 @@ class Phase3To8IntegrationTest {
                     .andExpect(status().isNoContent());
         }
 
+        jdbc.update("""
+                insert into exam_entitlements (user_id, source_type, source_id, test_id, exam_code, attempt_limit, status, valid_until)
+                select user_id, 'EXTERNAL_ORDER', id, ?, 'NEET', 1, 'ACTIVE', ?
+                from external_orders where order_number = ?
+                """, Long.parseLong(paidTestId), java.sql.Timestamp.from(Instant.now().minusSeconds(60)), ordNum1);
+        mockMvc.perform(get("/api/v1/billing/external/entitlements/me")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+
         // 11. Start & Submit paid exam -> server-side scoring (+4)
         MvcResult startRes = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
                         .header("Authorization", "Bearer " + extToken))
@@ -238,6 +311,39 @@ class Phase3To8IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.score").value(4.0))
                 .andExpect(jsonPath("$.correctCount").value(1));
+
+        mockMvc.perform(get("/api/v1/exams/attempts/me").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].records[0].review.correctOption").value("B"));
+
+        var expiring = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresAt").exists())
+                .andExpect(jsonPath("$.questions[0].correctOption").doesNotExist())
+                .andReturn();
+        long expiredId = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(expiring.getResponse().getContentAsString()).path("attemptId").asLong();
+        jdbc.update("update test_attempts set expires_at = ? where id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(60)), expiredId);
+        mockMvc.perform(post("/api/v1/exams/attempts/" + expiredId + "/submit")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"answers\":[{\"questionId\":" + qId + ",\"selectedOption\":\"B\"}]}"))
+                .andExpect(status().isConflict());
+
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var concurrentStart = (java.util.concurrent.Callable<Integer>) () -> mockMvc
+                    .perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                            .header("Authorization", "Bearer " + extToken))
+                    .andReturn().getResponse().getStatus();
+            var results = workers.invokeAll(java.util.List.of(concurrentStart, concurrentStart));
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of(200, 403),
+                    java.util.Set.copyOf(java.util.List.of(results.get(0).get(), results.get(1).get())));
+        } finally {
+            workers.shutdownNow();
+        }
 
         // 12. BILL-01: Institute per-student invoice snapshot (2 active students * 300 = 600)
         MvcResult invoiceResult = mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")

@@ -38,6 +38,10 @@ public class InstituteOperationsService {
         return Map.of("institute", institute, "branches", branches);
     }
 
+    public void requireActiveInstituteAccess(Long instituteId, AuthPrincipal principal) {
+        verifyInstituteAccessAndActive(instituteId, principal, true);
+    }
+
     private InstituteEntity verifyInstituteAccessAndActive(Long instituteId, AuthPrincipal principal, boolean requireActive) {
         InstituteEntity inst = instituteRepository.findById(instituteId)
                 .orElseThrow(() -> new IllegalArgumentException("Institute not found: " + instituteId));

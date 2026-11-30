@@ -27,8 +27,10 @@ public class QuestionBankService {
         return questionRepository.findAll();
     }
 
-    public List<java.util.Map<String, Object>> listQuestionsFull(String qaStatus) {
-        List<QuestionEntity> list = listQuestions(qaStatus);
+    public List<java.util.Map<String, Object>> listQuestionsFull(String qaStatus, boolean practiceOnly) {
+        List<QuestionEntity> list = practiceOnly
+                ? questionRepository.findByQaStatusAndPracticeOnlyTrueOrderByIdDesc("PUBLISHED")
+                : listQuestions(qaStatus);
         java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
         for (QuestionEntity q : list) {
             String subjectName = subjectRepository.findById(q.getSubjectId()).map(SubjectEntity::getName).orElse("General");
@@ -52,6 +54,7 @@ public class QuestionBankService {
             row.put("topic", q.getTopic());
             row.put("difficulty", q.getDifficulty());
             row.put("isPyq", q.getIsPyq());
+            row.put("practiceOnly", q.isPracticeOnly());
             row.put("pyqTag", q.getPyqTag());
             row.put("sourceRef", q.getSourceRef());
             row.put("qaStatus", q.getQaStatus());
@@ -83,6 +86,7 @@ public class QuestionBankService {
                 .topic(req.topic().trim())
                 .difficulty(req.difficulty().trim().toUpperCase())
                 .isPyq(req.isPyq())
+                .practiceOnly(Boolean.TRUE.equals(req.practiceOnly()))
                 .pyqTag(req.pyqTag())
                 .sourceRef(req.sourceRef())
                 .qaStatus("DRAFT")

@@ -57,6 +57,9 @@ public class TestAttemptEntity {
     @Builder.Default
     private Instant startedAt = Instant.now();
 
+    @Column(name = "expires_at", nullable = false, updatable = false)
+    private Instant expiresAt;
+
     @Column(name = "submitted_at")
     private Instant submittedAt;
 }

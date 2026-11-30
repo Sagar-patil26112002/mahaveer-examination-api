@@ -37,6 +37,7 @@ public class BillingService {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final InstituteOperationsService instituteOperationsService;
+    private final ExamDefinitionRepository examDefinitionRepository;
     private final ExternalProductPlanRepository productRepository;
     private final ExternalOrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
@@ -51,7 +52,7 @@ public class BillingService {
     }
 
     public List<ExamEntitlementEntity> listMyEntitlements(Long userId) {
-        return entitlementRepository.findByUserIdAndStatus(userId, "ACTIVE");
+        return entitlementRepository.findCurrentByUserId(userId, Instant.now());
     }
 
     public List<InstituteInvoiceEntity> listAllInvoices() {
@@ -64,6 +65,21 @@ public class BillingService {
 
     public List<ExternalProductPlanEntity> listExternalProducts() {
         return productRepository.findAll();
+    }
+
+    @Transactional
+    public ExternalProductPlanEntity createExternalProduct(CreateExternalProductRequest request) {
+        String examCode = request.examCode().trim().toUpperCase(java.util.Locale.ROOT);
+        if (!examDefinitionRepository.existsByCodeIgnoreCaseAndIsActiveTrue(examCode)) {
+            throw new IllegalArgumentException("Select an active exam track");
+        }
+        // Entitlements currently cover all paid tests in the selected track.
+        if (!"TEST_SERIES".equals(request.productType())) {
+            throw new IllegalArgumentException("Only exam-track test series are supported");
+        }
+        return productRepository.save(ExternalProductPlanEntity.builder()
+                .title(request.title().trim()).productType(request.productType()).examCode(examCode)
+                .priceInr(request.priceInr()).validityDays(request.validityDays()).build());
     }
 
     @Transactional

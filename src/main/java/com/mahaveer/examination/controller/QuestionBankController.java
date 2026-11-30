@@ -21,9 +21,15 @@ public class QuestionBankController {
     private final QuestionBankService service;
 
     @GetMapping
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
     public List<java.util.Map<String, Object>> listQuestions(@RequestParam(required = false) String qaStatus) {
-        return service.listQuestionsFull(qaStatus);
+        return service.listQuestionsFull(qaStatus, false);
+    }
+
+    @GetMapping("/practice")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
+    public List<java.util.Map<String, Object>> listPracticeQuestions() {
+        return service.listQuestionsFull(null, true);
     }
 
     @PostMapping

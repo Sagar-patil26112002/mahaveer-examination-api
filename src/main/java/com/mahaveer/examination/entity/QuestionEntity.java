@@ -38,6 +38,10 @@ public class QuestionEntity {
     @Builder.Default
     private Boolean isPyq = false;
 
+    @Column(name = "practice_only", nullable = false)
+    @Builder.Default
+    private boolean practiceOnly = false;
+
     @Column(name = "pyq_tag", length = 80)
     private String pyqTag;
 

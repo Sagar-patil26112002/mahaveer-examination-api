@@ -28,6 +28,13 @@ public class BillingController {
         return service.listExternalProducts();
     }
 
+    @PostMapping("/external/products")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('PLATFORM_ADMIN')")
+    public ExternalProductPlanEntity createExternalProduct(@Valid @RequestBody CreateExternalProductRequest request) {
+        return service.createExternalProduct(request);
+    }
+
     @GetMapping("/external/orders/me")
     @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
     public List<com.mahaveer.examination.entity.ExternalOrderEntity> myOrders(
