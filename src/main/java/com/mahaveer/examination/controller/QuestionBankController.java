@@ -5,6 +5,7 @@ import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.service.QuestionBankService;
 import com.mahaveer.examination.dto.PhaseDtos.*;
 import jakarta.validation.Valid;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -22,14 +23,34 @@ public class QuestionBankController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
-    public List<java.util.Map<String, Object>> listQuestions(@RequestParam(required = false) String qaStatus) {
+    public List<Map<String, Object>> listQuestions(@RequestParam(required = false) String qaStatus) {
         return service.listQuestionsFull(qaStatus, false);
     }
 
     @GetMapping("/practice")
     @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
-    public List<java.util.Map<String, Object>> listPracticeQuestions() {
+    public List<Map<String, Object>> listPracticeQuestions() {
         return service.listQuestionsFull(null, true);
+    }
+
+    @GetMapping("/bookmarks")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
+    public List<Long> listBookmarks(@AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listBookmarks(principal.userId());
+    }
+
+    @PutMapping("/bookmarks/{questionId}")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void saveBookmark(@PathVariable Long questionId, @AuthenticationPrincipal AuthPrincipal principal) {
+        service.setBookmark(principal.userId(), questionId, true);
+    }
+
+    @DeleteMapping("/bookmarks/{questionId}")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteBookmark(@PathVariable Long questionId, @AuthenticationPrincipal AuthPrincipal principal) {
+        service.setBookmark(principal.userId(), questionId, false);
     }
 
     @PostMapping

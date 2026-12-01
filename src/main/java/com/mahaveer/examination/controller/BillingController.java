@@ -1,5 +1,6 @@
 package com.mahaveer.examination.controller;
 
+import com.mahaveer.examination.entity.ExamEntitlementEntity;
 import com.mahaveer.examination.entity.ExternalOrderEntity;
 import com.mahaveer.examination.entity.ExternalProductPlanEntity;
 import com.mahaveer.examination.entity.InstituteInvoiceEntity;
@@ -8,6 +9,7 @@ import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.service.BillingService;
 import com.mahaveer.examination.dto.PhaseDtos.*;
 import jakarta.validation.Valid;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -37,7 +39,7 @@ public class BillingController {
 
     @GetMapping("/external/orders/me")
     @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
-    public List<com.mahaveer.examination.entity.ExternalOrderEntity> myOrders(
+    public List<ExternalOrderEntity> myOrders(
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         return service.listMyExternalOrders(principal.userId());
@@ -45,7 +47,7 @@ public class BillingController {
 
     @GetMapping("/external/entitlements/me")
     @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
-    public List<com.mahaveer.examination.entity.ExamEntitlementEntity> myEntitlements(
+    public List<ExamEntitlementEntity> myEntitlements(
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         return service.listMyEntitlements(principal.userId());
@@ -69,25 +71,25 @@ public class BillingController {
 
     @GetMapping("/admin/external-orders")
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
-    public List<com.mahaveer.examination.entity.ExternalOrderEntity> listAllExternalOrders() {
+    public List<ExternalOrderEntity> listAllExternalOrders() {
         return service.listAllExternalOrders();
     }
 
     @GetMapping("/gateway/public-config")
     @PreAuthorize("isAuthenticated()")
-    public java.util.Map<String, Object> publicGatewayConfig() {
+    public Map<String, Object> publicGatewayConfig() {
         return service.getPublicGatewayConfig();
     }
 
     @GetMapping("/admin/gateway-config")
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
-    public java.util.Map<String, Object> adminGatewayConfig() {
+    public Map<String, Object> adminGatewayConfig() {
         return service.getAdminGatewayConfig();
     }
 
     @PutMapping("/admin/gateway-config")
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
-    public java.util.Map<String, Object> updateGatewayConfig(
+    public Map<String, Object> updateGatewayConfig(
             @Valid @RequestBody UpdateGatewayConfigRequest request,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
@@ -97,7 +99,7 @@ public class BillingController {
     @PostMapping("/external/checkout")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
-    public java.util.Map<String, Object> initiateCheckout(
+    public Map<String, Object> initiateCheckout(
             @Valid @RequestBody CreateExternalOrderRequest request,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
@@ -139,7 +141,7 @@ public class BillingController {
 
     @PostMapping("/institutes/{instituteId}/invoices/{invoiceNumber}/checkout")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
-    public java.util.Map<String, Object> initiateInvoiceCheckout(
+    public Map<String, Object> initiateInvoiceCheckout(
             @PathVariable Long instituteId,
             @PathVariable String invoiceNumber,
             @AuthenticationPrincipal AuthPrincipal principal

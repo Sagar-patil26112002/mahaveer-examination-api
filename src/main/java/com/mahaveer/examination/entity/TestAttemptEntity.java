@@ -60,6 +60,21 @@ public class TestAttemptEntity {
     @Column(name = "expires_at", nullable = false, updatable = false)
     private Instant expiresAt;
 
+    @Column(name = "draft_answers", columnDefinition = "TEXT")
+    private String draftAnswers;
+
+    @Column(name = "draft_saved_at")
+    private Instant draftSavedAt;
+
+    @Column(name = "strict_violations", nullable = false)
+    private int strictViolations;
+
+    @Column(name = "editor_id", length = 36)
+    private String editorId;
+
+    @Column(name = "shuffle_seed", updatable = false)
+    private Long shuffleSeed;
+
     @Column(name = "submitted_at")
     private Instant submittedAt;
 }

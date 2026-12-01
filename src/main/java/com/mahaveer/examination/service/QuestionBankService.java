@@ -4,7 +4,11 @@ import com.mahaveer.examination.entity.*;
 import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.PhaseDtos.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,6 +18,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class QuestionBankService {
 
+    private final JdbcTemplate jdbc;
+    private final UserRepository users;
     private final SubjectRepository subjectRepository;
     private final SubjectCatalogService subjectCatalog;
     private final QuestionRepository questionRepository;
@@ -28,25 +34,25 @@ public class QuestionBankService {
         return questionRepository.findAll();
     }
 
-    public List<java.util.Map<String, Object>> listQuestionsFull(String qaStatus, boolean practiceOnly) {
+    public List<Map<String, Object>> listQuestionsFull(String qaStatus, boolean practiceOnly) {
         List<QuestionEntity> list = practiceOnly
                 ? questionRepository.findByQaStatusAndPracticeOnlyTrueOrderByIdDesc("PUBLISHED")
                 : listQuestions(qaStatus);
-        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        List<Map<String, Object>> out = new ArrayList<>();
         for (QuestionEntity q : list) {
             String subjectName = subjectRepository.findById(q.getSubjectId()).map(SubjectEntity::getName).orElse("General");
-            java.util.Map<String, String> opts = new java.util.LinkedHashMap<>();
+            Map<String, String> opts = new LinkedHashMap<>();
             for (QuestionOptionEntity o : optionRepository.findByQuestionIdOrderByOptionKeyAsc(q.getId())) {
                 opts.put(o.getOptionKey(), o.getOptionText());
             }
             var mappings = mappingRepository.findByQuestionId(q.getId()).stream()
-                    .map(m -> java.util.Map.of(
+                    .map(m -> Map.of(
                             "board", m.getBoardName(),
                             "classLevel", m.getClassLevel(),
                             "exam", m.getExamCode()
                     ))
                     .toList();
-            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", q.getId());
             row.put("code", q.getCode());
             row.put("subject", subjectName);
@@ -57,6 +63,7 @@ public class QuestionBankService {
             row.put("difficulty", q.getDifficulty());
             row.put("isPyq", q.getIsPyq());
             row.put("practiceOnly", q.isPracticeOnly());
+            row.put("keepChoiceOrder", q.isKeepChoiceOrder());
             row.put("pyqTag", q.getPyqTag());
             row.put("sourceRef", q.getSourceRef());
             row.put("qaStatus", q.getQaStatus());
@@ -68,6 +75,33 @@ public class QuestionBankService {
             out.add(row);
         }
         return out;
+    }
+
+    public List<Long> listBookmarks(Long userId) {
+        return jdbc.queryForList("""
+                select bookmark.question_id from bookmarks bookmark
+                join questions question on question.id = bookmark.question_id
+                where bookmark.user_id = ? and question.practice_only = true
+                  and question.qa_status = 'PUBLISHED'
+                order by bookmark.created_at desc, bookmark.id desc
+                """, Long.class, userId);
+    }
+
+    @Transactional
+    public void setBookmark(Long userId, Long questionId, boolean saved) {
+        users.findForUpdateById(userId).orElseThrow();
+        if (!saved) {
+            jdbc.update("delete from bookmarks where user_id = ? and question_id = ?", userId, questionId);
+            return;
+        }
+        questionRepository.findById(questionId)
+                .filter(question -> question.isPracticeOnly() && "PUBLISHED".equals(question.getQaStatus()))
+                .orElseThrow(() -> new IllegalArgumentException("Only published practice questions can be saved"));
+        Integer count = jdbc.queryForObject("select count(*) from bookmarks where user_id = ? and question_id = ?",
+                Integer.class, userId, questionId);
+        if (count == 0) {
+            jdbc.update("insert into bookmarks (user_id, question_id) values (?, ?)", userId, questionId);
+        }
     }
 
     @Transactional
@@ -88,6 +122,7 @@ public class QuestionBankService {
                 .difficulty(req.difficulty().trim().toUpperCase())
                 .isPyq(req.isPyq())
                 .practiceOnly(Boolean.TRUE.equals(req.practiceOnly()))
+                .keepChoiceOrder(Boolean.TRUE.equals(req.keepChoiceOrder()))
                 .pyqTag(req.pyqTag())
                 .sourceRef(req.sourceRef())
                 .qaStatus("DRAFT")

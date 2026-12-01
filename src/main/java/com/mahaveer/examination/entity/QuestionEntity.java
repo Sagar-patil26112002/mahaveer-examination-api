@@ -42,6 +42,9 @@ public class QuestionEntity {
     @Builder.Default
     private boolean practiceOnly = false;
 
+    @Column(name = "keep_choice_order", nullable = false)
+    private boolean keepChoiceOrder;
+
     @Column(name = "pyq_tag", length = 80)
     private String pyqTag;
 

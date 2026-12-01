@@ -22,3 +22,9 @@ Flyway applies V2 to add subject archiving and ID-based exam-track links. Existi
 Use Razorpay Test mode in the dev portal first. Enter credentials through the Platform Admin gateway settings. Configure Razorpay to send payment.captured events to the deployed API at /api/v1/billing/webhooks/razorpay. The configured webhook secret must match on both sides.
 
 Run a student purchase and an institute invoice checkout. Confirm each order remains pending until capture, then verify the student entitlement or invoice status after refreshing. Replay the signed webhook from the Razorpay dashboard and confirm settlement happens once. Repeat with separate Live credentials and an authorized transaction when verifying the production environment.
+
+## Exam drafts and schedules
+
+Flyway applies V3, V4, and V5 when the API starts. Deploy the API and frontend together because exam requests now include the editing-session header. Scheduled tests have an optional opening and closing time, score release time, and solution release time. The API closes each attempt at its stored deadline and grades the last saved answers.
+
+Use the **Exam Rules** section to enable question shuffling, answer choice shuffling, or browser activity logging. Mark questions that must keep their answer order in the Question Bank. Questions with explicit exam mappings can only be used in those tracks. Unmapped exam questions can be shared across tracks. Staff review and export attempts through **Exams ? Attempt Review**. Browser activity is advisory and does not change scores.

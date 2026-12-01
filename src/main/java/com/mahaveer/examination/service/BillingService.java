@@ -4,6 +4,11 @@ import com.mahaveer.examination.entity.*;
 import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.PhaseDtos.*;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import tools.jackson.databind.JsonNode;
@@ -69,7 +74,7 @@ public class BillingService {
 
     @Transactional
     public ExternalProductPlanEntity createExternalProduct(CreateExternalProductRequest request) {
-        String examCode = request.examCode().trim().toUpperCase(java.util.Locale.ROOT);
+        String examCode = request.examCode().trim().toUpperCase(Locale.ROOT);
         if (!examDefinitionRepository.existsByCodeIgnoreCaseAndIsActiveTrue(examCode)) {
             throw new IllegalArgumentException("Select an active exam track");
         }
@@ -88,7 +93,7 @@ public class BillingService {
                 .orElseThrow(() -> new IllegalArgumentException("Product not found: " + req.productId()));
 
         return orderRepository.save(ExternalOrderEntity.builder()
-                .orderNumber("ORD-EXT-" + java.util.UUID.randomUUID().toString().replace("-", ""))
+                .orderNumber("ORD-EXT-" + UUID.randomUUID().toString().replace("-", ""))
                 .userId(principal.userId())
                 .productId(product.getId())
                 .amountInr(product.getPriceInr())
@@ -171,7 +176,7 @@ public class BillingService {
         BigDecimal total = req.pricePerStudentInr().multiply(BigDecimal.valueOf(eligible));
 
         return invoiceRepository.save(InstituteInvoiceEntity.builder()
-                .invoiceNumber("INV-INST-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 30))
+                .invoiceNumber("INV-INST-" + UUID.randomUUID().toString().replace("-", "").substring(0, 30))
                 .instituteId(instituteId)
                 .billingPeriod(req.billingPeriod().trim())
                 .eligibleStudents(eligible)
@@ -311,7 +316,7 @@ public class BillingService {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Razorpay request interrupted", ex);
-        } catch (java.io.IOException ex) {
+        } catch (IOException ex) {
             throw new IllegalStateException("Unable to reach Razorpay", ex);
         }
     }
@@ -479,8 +484,8 @@ public class BillingService {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            return MessageDigest.isEqual(mac.doFinal(payload), java.util.HexFormat.of().parseHex(signature));
-        } catch (java.security.GeneralSecurityException ex) {
+            return MessageDigest.isEqual(mac.doFinal(payload), HexFormat.of().parseHex(signature));
+        } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("HMAC calculation failed", ex);
         }
     }

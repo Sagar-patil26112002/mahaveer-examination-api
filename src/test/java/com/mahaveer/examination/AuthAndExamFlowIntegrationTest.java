@@ -7,6 +7,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -97,7 +98,7 @@ class AuthAndExamFlowIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Algorithms\"}"))
                 .andExpect(status().isCreated()).andReturn();
-        long subjectId = tools.jackson.databind.json.JsonMapper.builder().build()
+        long subjectId = JsonMapper.builder().build()
                 .readTree(subjectResponse.getResponse().getContentAsString()).path("id").asLong();
         mockMvc.perform(post("/api/v1/subjects")
                         .header("Authorization", "Bearer " + adminToken)

@@ -5,6 +5,7 @@ import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.security.JwtService;
 import com.mahaveer.examination.dto.ApiDtos.*;
+import java.nio.charset.StandardCharsets;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -67,7 +68,7 @@ public class AuthService {
                 if (!passwordEncoder.matches(req.currentPassword(), user.getPasswordHash())) {
                         throw new IllegalArgumentException("Current password is incorrect");
                 }
-                if (req.newPassword().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+                if (req.newPassword().getBytes(StandardCharsets.UTF_8).length > 72) {
                         throw new IllegalArgumentException("New password exceeds 72 UTF-8 bytes");
                 }
                 user.setPasswordHash(passwordEncoder.encode(req.newPassword()));

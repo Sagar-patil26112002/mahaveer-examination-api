@@ -4,10 +4,18 @@ import com.mahaveer.examination.entity.PaymentGatewayConfigEntity;
 import com.mahaveer.examination.repository.ExternalOrderRepository;
 import com.mahaveer.examination.repository.InstituteInvoiceRepository;
 import com.mahaveer.examination.repository.PaymentGatewayConfigRepository;
+import com.mahaveer.examination.service.ExamEngineService;
+import java.sql.Timestamp;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,7 +25,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Instant;
+import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -31,6 +41,9 @@ class Phase3To8IntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private ExamEngineService examEngine;
 
     @Autowired
     private ExternalOrderRepository orderRepository;
@@ -189,7 +202,7 @@ class Phase3To8IntegrationTest {
                         .content(qPayload.replace("PHY-E2E-001", "PHY-PRACTICE-001")
                                 .replace("\"isPyq\": true,", "\"isPyq\": true, \"practiceOnly\": true,")))
                 .andExpect(status().isCreated()).andReturn();
-        long practiceId = tools.jackson.databind.json.JsonMapper.builder().build()
+        long practiceId = JsonMapper.builder().build()
                 .readTree(practiceResponse.getResponse().getContentAsString()).path("id").asLong();
         mockMvc.perform(patch("/api/v1/questions/" + practiceId + "/status")
                         .header("Authorization", "Bearer " + adminToken)
@@ -226,7 +239,7 @@ class Phase3To8IntegrationTest {
                                 {"fullName":"Assigned Teacher","email":"assigned.teacher@sankalp.in","password":"Teacher@2026"}
                                 """))
                 .andExpect(status().isCreated()).andReturn();
-        long teacherId = tools.jackson.databind.json.JsonMapper.builder().build()
+        long teacherId = JsonMapper.builder().build()
                 .readTree(facultyResult.getResponse().getContentAsString()).path("userId").asLong();
         String teacherToken = login("assigned.teacher@sankalp.in", "Teacher@2026");
         String batchRoute = "/api/v1/institutes/" + instAId + "/batches";
@@ -259,11 +272,20 @@ class Phase3To8IntegrationTest {
                 .andExpect(status().isNoContent());
         login("assigned.teacher@sankalp.in", "Updated@2026");
 
+        mockMvc.perform(put("/api/v1/questions/bookmarks/" + practiceId)
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/questions/bookmarks").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(delete("/api/v1/questions/bookmarks/" + practiceId)
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isNoContent());
+
         // 9. ACCESS-02 & ACCESS-03: Unpaid external student blocked from both
-        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/v1/exams/tests/" + instTestId + "/start")
+        mockMvc.perform(post("/api/v1/exams/tests/" + instTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isForbidden());
 
@@ -286,7 +308,7 @@ class Phase3To8IntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON).content(plan))
                 .andExpect(status().isCreated()).andReturn();
-        long productId = tools.jackson.databind.json.JsonMapper.builder().build()
+        long productId = JsonMapper.builder().build()
                 .readTree(productResult.getResponse().getContentAsString()).path("id").asLong();
 
         MvcResult ord1 = mockMvc.perform(post("/api/v1/billing/external/orders")
@@ -307,7 +329,7 @@ class Phase3To8IntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isForbidden());
 
@@ -345,20 +367,48 @@ class Phase3To8IntegrationTest {
                 insert into exam_entitlements (user_id, source_type, source_id, test_id, exam_code, attempt_limit, status, valid_until)
                 select user_id, 'EXTERNAL_ORDER', id, ?, 'NEET', 1, 'ACTIVE', ?
                 from external_orders where order_number = ?
-                """, Long.parseLong(paidTestId), java.sql.Timestamp.from(Instant.now().minusSeconds(60)), ordNum1);
+                """, Long.parseLong(paidTestId), Timestamp.from(Instant.now().minusSeconds(60)), ordNum1);
         mockMvc.perform(get("/api/v1/billing/external/entitlements/me")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1));
 
         // 11. Start & Submit paid exam -> server-side scoring (+4)
-        MvcResult startRes = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+        MvcResult startRes = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isOk())
                 .andReturn();
         String attemptId = startRes.getResponse().getContentAsString().split("\"attemptId\":")[1].split(",")[0];
 
-        mockMvc.perform(post("/api/v1/exams/attempts/" + attemptId + "/submit")
+        mockMvc.perform(put("/api/v1/exams/attempts/" + attemptId + "/draft")
+                        .header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
+                        .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"answers":[{"questionId":%s,"selectedOption":"B","paletteState":"ANSWERED","timeSpentSec":12}]}
+                                """.formatted(qId)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+                        .header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attemptId").value(Long.parseLong(attemptId)))
+                .andExpect(jsonPath("$.savedAnswers[0].selectedOption").value("B"));
+        String startRoute = "/api/v1/exams/tests/" + paidTestId + "/start";
+        mockMvc.perform(post(startRoute).header("X-Exam-Editor", "22222222-2222-4222-8222-222222222222")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(startRoute).param("takeover", "true").header("X-Exam-Editor", "22222222-2222-4222-8222-222222222222")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.attemptId").value(Long.parseLong(attemptId)));
+        mockMvc.perform(put("/api/v1/exams/attempts/" + attemptId + "/draft").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"answers\":[]}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(startRoute).param("takeover", "true").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.savedAnswers[0].selectedOption").value("B"));
+
+        mockMvc.perform(post("/api/v1/exams/attempts/" + attemptId + "/submit").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"answers\":[{\"questionId\":" + qId + ",\"selectedOption\":\"B\",\"paletteState\":\"ANSWERED\",\"timeSpentSec\":45}]}"))
@@ -370,34 +420,158 @@ class Phase3To8IntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].records[0].review.correctOption").value("B"));
 
-        var expiring = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+        var expiring = mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.expiresAt").exists())
                 .andExpect(jsonPath("$.questions[0].correctOption").doesNotExist())
                 .andReturn();
-        long expiredId = tools.jackson.databind.json.JsonMapper.builder().build()
+        long expiredId = JsonMapper.builder().build()
                 .readTree(expiring.getResponse().getContentAsString()).path("attemptId").asLong();
+        mockMvc.perform(put("/api/v1/exams/attempts/" + expiredId + "/draft").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
+                        .header("Authorization", "Bearer " + extToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"answers":[{"questionId":%s,"selectedOption":"B"}]}
+                                """.formatted(qId)))
+                .andExpect(status().isNoContent());
         jdbc.update("update test_attempts set expires_at = ? where id = ?",
-                java.sql.Timestamp.from(Instant.now().minusSeconds(60)), expiredId);
-        mockMvc.perform(post("/api/v1/exams/attempts/" + expiredId + "/submit")
+                Timestamp.from(Instant.now().minusSeconds(60)), expiredId);
+        mockMvc.perform(post("/api/v1/exams/attempts/" + expiredId + "/submit").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"answers\":[{\"questionId\":" + qId + ",\"selectedOption\":\"B\"}]}"))
                 .andExpect(status().isConflict());
 
-        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        examEngine.finalizeExpiredAttempt(expiredId);
+        examEngine.finalizeExpiredAttempt(expiredId);
+        Assertions.assertEquals(1, jdbc.queryForObject(
+                "select correct_count from test_attempts where id = ? and status = 'SUBMITTED'", Integer.class, expiredId));
+
+        var workers = Executors.newFixedThreadPool(2);
         try {
-            var concurrentStart = (java.util.concurrent.Callable<Integer>) () -> mockMvc
-                    .perform(post("/api/v1/exams/tests/" + paidTestId + "/start")
+            var concurrentStart = (Callable<Integer>) () -> mockMvc
+                    .perform(post("/api/v1/exams/tests/" + paidTestId + "/start").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                             .header("Authorization", "Bearer " + extToken))
                     .andReturn().getResponse().getStatus();
-            var results = workers.invokeAll(java.util.List.of(concurrentStart, concurrentStart));
-            org.junit.jupiter.api.Assertions.assertEquals(java.util.Set.of(200, 403),
-                    java.util.Set.copyOf(java.util.List.of(results.get(0).get(), results.get(1).get())));
+            var results = workers.invokeAll(List.of(concurrentStart, concurrentStart));
+            Assertions.assertEquals(Set.of(200),
+                    Set.copyOf(List.of(results.get(0).get(), results.get(1).get())));
         } finally {
             workers.shutdownNow();
         }
+
+        var shuffleTest = mockMvc.perform(post("/api/v1/tests")
+                        .header("Authorization", "Bearer " + adminToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"Shuffled Review Test","examCode":"NEET","category":"Mock","durationMinutes":30,
+                                "accessScope":"FREE_DEMO","questionIds":[%s],"shuffleQuestions":true,"shuffleChoices":true,"recordActivity":true}
+                                """.formatted(qId)))
+                .andExpect(status().isCreated()).andReturn();
+        var json = JsonMapper.builder().build();
+        long shuffleId = json.readTree(shuffleTest.getResponse().getContentAsString()).path("id").asLong();
+        String shuffleRoute = "/api/v1/exams/tests/" + shuffleId + "/start";
+        String editor = "11111111-1111-4111-8111-111111111111";
+        var shuffled = mockMvc.perform(post(shuffleRoute).header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andReturn();
+        var payload = json.readTree(shuffled.getResponse().getContentAsString());
+        long shuffleAttempt = payload.path("attemptId").asLong();
+        var options = payload.path("questions").get(0).path("options");
+        String chosen = options.properties().stream()
+                .filter(entry -> "5 m/s^2".equals(entry.getValue().asText()))
+                .map(Map.Entry::getKey).findFirst().orElseThrow();
+        var resumed = mockMvc.perform(post(shuffleRoute).header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andReturn();
+        Assertions.assertEquals(options,
+                json.readTree(resumed.getResponse().getContentAsString()).path("questions").get(0).path("options"));
+        mockMvc.perform(post("/api/v1/exams/attempts/" + shuffleAttempt + "/activity").header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":\"TAB_HIDDEN\"}")).andExpect(status().isNoContent());
+        mockMvc.perform(post("/api/v1/exams/attempts/" + shuffleAttempt + "/submit").header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"answers":[{"questionId":%s,"selectedOption":"%s"}]}
+                                """.formatted(qId, chosen)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.correctCount").value(1));
+        mockMvc.perform(get("/api/v1/exams/attempt-review").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/exams/attempt-review").header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.attempts.length()").value(0));
+        mockMvc.perform(get("/api/v1/exams/attempt-review").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attempts[?(@.id == " + shuffleAttempt + ")].activity[0].type").isNotEmpty());
+
+        var strictTest = mockMvc.perform(post("/api/v1/tests")
+                        .header("Authorization", "Bearer " + adminToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"title":"Strict Review Test","examCode":"NEET","category":"Mock","durationMinutes":30,
+                                "accessScope":"FREE_DEMO","questionIds":[%s],"strictMode":true,"attemptLimit":2,
+                                "opensAt":"%s","closesAt":"%s"}
+                                """.formatted(qId, Instant.now().minusSeconds(60), Instant.now().plusSeconds(1800))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shuffleQuestions").value(true))
+                .andExpect(jsonPath("$.shuffleChoices").value(true))
+                .andReturn();
+        long strictTestId = json.readTree(strictTest.getResponse().getContentAsString()).path("id").asLong();
+        String strictStart = "/api/v1/exams/tests/" + strictTestId + "/start";
+        mockMvc.perform(post(strictStart).header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isConflict());
+        var strictAttempt = mockMvc.perform(post(strictStart).param("fullscreen", "true")
+                        .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.strictMode").value(true))
+                .andExpect(jsonPath("$.strictViolations").value(0)).andReturn();
+        var strictPayload = json.readTree(strictAttempt.getResponse().getContentAsString());
+        long strictId = strictPayload.path("attemptId").asLong();
+        String strictRoute = "/api/v1/exams/attempts/" + strictId;
+        String strictChoice = strictPayload.path("questions").get(0).path("options").properties().stream()
+                .filter(entry -> "5 m/s^2".equals(entry.getValue().asText()))
+                .map(Map.Entry::getKey).findFirst().orElseThrow();
+        String strictDraft = """
+                {"answers":[{"questionId":%s,"selectedOption":"%s"}]}
+                """.formatted(qId, strictChoice);
+        mockMvc.perform(put(strictRoute + "/draft").header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON).content(strictDraft))
+                .andExpect(status().isNoContent());
+        for (int violation = 1; violation <= 5; violation++) {
+            String violationEvent = """
+                    {"type":"%s","eventId":"%s"}
+                    """.formatted(violation % 2 == 0 ? "FULLSCREEN_EXIT" : "TAB_HIDDEN", UUID.randomUUID());
+            for (int retry = 0; retry < 2; retry++) {
+                mockMvc.perform(post(strictRoute + "/activity").header("X-Exam-Editor", editor)
+                                .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON).content(violationEvent))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.strictViolations").value(violation))
+                        .andExpect(jsonPath("$.endedByViolationLimit").value(violation == 5));
+            }
+            if (violation == 1) {
+                mockMvc.perform(post(strictRoute + "/activity").header("X-Exam-Editor", editor)
+                                .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {"type":"RECONNECTED"}
+                                        """))
+                        .andExpect(status().isNoContent());
+                mockMvc.perform(post(strictStart).param("fullscreen", "true")
+                                .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.attemptId").value(strictId))
+                        .andExpect(jsonPath("$.strictViolations").value(1));
+            }
+        }
+        mockMvc.perform(put(strictRoute + "/draft").header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + extToken).contentType(MediaType.APPLICATION_JSON).content(strictDraft))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(strictStart).param("fullscreen", "true")
+                        .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isForbidden());
+        var review = mockMvc.perform(get("/api/v1/exams/attempt-review").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andReturn();
+        var reviewRows = json.readTree(review.getResponse().getContentAsString()).path("attempts");
+        var strictReview = reviewRows.valueStream().filter(row -> row.path("id").asLong() == strictId).findFirst().orElseThrow();
+        Assertions.assertTrue(strictReview.path("endedByViolationLimit").asBoolean());
+        Assertions.assertEquals(5, strictReview.path("strictViolations").asInt());
+        Assertions.assertEquals(6, strictReview.path("activity").size());
+        Assertions.assertEquals("SUBMITTED", strictReview.path("status").asText());
+        Assertions.assertEquals(4, strictReview.path("score").asInt());
 
         // 12. BILL-01: Institute per-student invoice snapshot (2 active students * 300 = 600)
         MvcResult invoiceResult = mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")
@@ -410,7 +584,7 @@ class Phase3To8IntegrationTest {
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andReturn();
 
-        String invoiceNumber = tools.jackson.databind.json.JsonMapper.builder().build()
+        String invoiceNumber = JsonMapper.builder().build()
                 .readTree(invoiceResult.getResponse().getContentAsString()).path("invoiceNumber").asText();
         var invoice = invoiceRepository.findByInvoiceNumber(invoiceNumber).orElseThrow();
         invoice.setGatewayOrderId("order_InvoiceIntegrationTest");
@@ -422,7 +596,7 @@ class Phase3To8IntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON).content(wrongAmount)
                         .header("X-Razorpay-Signature", sign(wrongAmount, webhookSecret)))
                 .andExpect(status().isBadRequest());
-        org.junit.jupiter.api.Assertions.assertEquals("PENDING",
+        Assertions.assertEquals("PENDING",
                 invoiceRepository.findByInvoiceNumber(invoiceNumber).orElseThrow().getStatus());
 
         String invoiceCaptured = invoiceEvent.formatted(60000L);

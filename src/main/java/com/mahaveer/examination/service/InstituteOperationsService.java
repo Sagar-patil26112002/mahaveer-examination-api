@@ -4,6 +4,9 @@ import com.mahaveer.examination.entity.*;
 import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.PhaseDtos.*;
+import java.util.LinkedHashMap;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -94,13 +97,13 @@ public class InstituteOperationsService {
         return inst;
     }
 
-    public List<java.util.Map<String, Object>> listFaculty(Long instituteId, AuthPrincipal principal) {
+    public List<Map<String, Object>> listFaculty(Long instituteId, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, false);
-        List<java.util.Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> out = new ArrayList<>();
         for (InstituteFacultyEntity f : facultyRepository.findByInstituteIdAndStatus(instituteId, "ACTIVE")) {
             UserEntity u = userRepository.findById(f.getUserId()).orElse(null);
             if (u == null) continue;
-            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", f.getId());
             row.put("userId", u.getId());
             row.put("fullName", u.getFullName());
@@ -114,7 +117,7 @@ public class InstituteOperationsService {
     }
 
     @Transactional
-    public java.util.Map<String, Object> registerFaculty(Long instituteId, RegisterFacultyRequest req, AuthPrincipal principal) {
+    public Map<String, Object> registerFaculty(Long instituteId, RegisterFacultyRequest req, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, true);
         String email = req.email().trim().toLowerCase();
         if (userRepository.existsByEmailIgnoreCase(email)) {
@@ -150,7 +153,7 @@ public class InstituteOperationsService {
                 .detail("Registered institute faculty " + user.getEmail() + " for institute " + instituteId)
                 .build());
 
-        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+        Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", saved.getId());
         row.put("userId", user.getId());
         row.put("fullName", user.getFullName());
@@ -161,20 +164,20 @@ public class InstituteOperationsService {
         return row;
     }
 
-    public List<java.util.Map<String, Object>> listEnrolledStudents(Long instituteId, AuthPrincipal principal) {
+    public List<Map<String, Object>> listEnrolledStudents(Long instituteId, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, false);
         var assignedBatches = principal.role() == RoleType.INSTITUTE_TEACHER
                 ? listBatches(instituteId, principal).stream().map(BatchEntity::getId)
-                        .collect(java.util.stream.Collectors.toSet())
-                : java.util.Set.<Long>of();
-        List<java.util.Map<String, Object>> out = new ArrayList<>();
+                        .collect(Collectors.toSet())
+                : Set.<Long>of();
+        List<Map<String, Object>> out = new ArrayList<>();
         for (InstituteEnrollmentEntity e : enrollmentRepository.findByInstituteIdAndStatus(instituteId, "ACTIVE")) {
             if (principal.role() == RoleType.INSTITUTE_TEACHER
                     && batchStudentRepository.findByEnrollmentIdAndStatus(e.getId(), "ACTIVE").stream()
                             .noneMatch(membership -> assignedBatches.contains(membership.getBatchId()))) continue;
             UserEntity u = userRepository.findById(e.getUserId()).orElse(null);
             if (u == null) continue;
-            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", e.getId());
             row.put("userId", u.getId());
             row.put("name", u.getFullName());

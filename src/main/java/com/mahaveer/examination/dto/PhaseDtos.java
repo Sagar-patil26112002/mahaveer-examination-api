@@ -1,11 +1,20 @@
 package com.mahaveer.examination.dto;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
 import java.util.List;
 import java.util.Map;
 
@@ -13,8 +22,8 @@ public class PhaseDtos {
 
     // Phase 3: Institute Batches & Students
     public record UpdateInstituteProfileRequest(
-            @NotBlank @jakarta.validation.constraints.Size(max = 200) String name,
-            @NotBlank @jakarta.validation.constraints.Size(max = 120) String city
+            @NotBlank @Size(max = 200) String name,
+            @NotBlank @Size(max = 120) String city
     ) {}
 
     public record CreateBatchRequest(
@@ -75,6 +84,7 @@ public class PhaseDtos {
             @NotBlank String difficulty,
             boolean isPyq,
             Boolean practiceOnly,
+            Boolean keepChoiceOrder,
             String pyqTag,
             String sourceRef,
             @NotBlank String stem,
@@ -92,14 +102,22 @@ public class PhaseDtos {
             String subtitle,
             @NotBlank String examCode,
             @NotBlank String category,
-            @NotNull @jakarta.validation.constraints.Positive Integer durationMinutes,
+            @NotNull @Positive Integer durationMinutes,
             BigDecimal correctMarks,
             BigDecimal incorrectMarks,
             @NotBlank String accessScope,
             BigDecimal priceInr,
             Integer attemptLimit,
             Long ownerInstituteId,
-            @NotEmpty List<Long> questionIds
+            @NotEmpty List<Long> questionIds,
+            Instant opensAt,
+            Instant closesAt,
+            Instant releaseScoresAt,
+            Instant releaseSolutionsAt,
+            Boolean shuffleQuestions,
+            Boolean shuffleChoices,
+            Boolean recordActivity,
+            Boolean strictMode
     ) {}
 
     public record AssignTestRequest(
@@ -112,8 +130,13 @@ public class PhaseDtos {
             Long testId,
             String title,
             Integer durationMinutes,
-            java.time.Instant expiresAt,
-            List<QuestionPayload> questions
+            Instant expiresAt,
+            List<QuestionPayload> questions,
+            List<SubmitAnswerItem> savedAnswers,
+            boolean recordActivity,
+            boolean strictMode,
+            int strictViolations,
+            int violationLimit
     ) {}
 
     public record QuestionPayload(
@@ -127,6 +150,21 @@ public class PhaseDtos {
             Map<String, String> options
     ) {}
 
+    public record StaffAttemptRow(Long id, String student, String test, String batch, String status,
+                                  Instant startedAt, Instant submittedAt,
+                                  Instant lastSavedAt, BigDecimal score, BigDecimal maxScore,
+                                  int strictViolations, boolean endedByViolationLimit,
+                                  List<ExamActivity> activity) {}
+
+    public record ExamActivity(String type, Instant recordedAt) {}
+    public record RecordExamActivityRequest(@NotBlank String type, UUID eventId) {}
+
+    public record ExamActivityResult(int strictViolations, boolean endedByViolationLimit) {}
+
+    public record TopicAccuracy(String subject, String topic, int correct, int answered) {}
+
+    public record StaffAttemptReport(List<StaffAttemptRow> attempts, List<TopicAccuracy> topics, boolean limited) {}
+
     public record SubmitAnswerItem(
             @NotNull Long questionId,
             String selectedOption,
@@ -134,25 +172,25 @@ public class PhaseDtos {
             Integer timeSpentSec
     ) {}
 
-    public record SubmitAttemptRequest(@NotEmpty List<SubmitAnswerItem> answers) {}
+    public record SubmitAttemptRequest(@NotNull List<@Valid SubmitAnswerItem> answers) {}
 
     public record SubmitAttemptResponse(
             Long attemptId,
             BigDecimal score,
             BigDecimal maxScore,
-            int correctCount,
-            int incorrectCount,
-            int unattemptedCount
+            Integer correctCount,
+            Integer incorrectCount,
+            Integer unattemptedCount
     ) {}
 
     // Phase 7 & 8: Billing & Webhooks
     public record CreateExternalProductRequest(
-            @NotBlank @jakarta.validation.constraints.Size(max = 200) String title,
+            @NotBlank @Size(max = 200) String title,
             @NotBlank String productType,
-            @NotBlank @jakarta.validation.constraints.Size(max = 60) String examCode,
-            @NotNull @jakarta.validation.constraints.DecimalMin("1.00")
-            @jakarta.validation.constraints.Digits(integer = 10, fraction = 2) BigDecimal priceInr,
-            @NotNull @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(3650) Integer validityDays
+            @NotBlank @Size(max = 60) String examCode,
+            @NotNull @DecimalMin("1.00")
+            @Digits(integer = 10, fraction = 2) BigDecimal priceInr,
+            @NotNull @Min(1) @Max(3650) Integer validityDays
     ) {}
 
     public record CreateExternalOrderRequest(@NotNull Long productId) {}

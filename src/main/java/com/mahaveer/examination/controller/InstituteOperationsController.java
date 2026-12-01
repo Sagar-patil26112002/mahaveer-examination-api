@@ -6,6 +6,7 @@ import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.service.InstituteOperationsService;
 import com.mahaveer.examination.dto.PhaseDtos.*;
 import jakarta.validation.Valid;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -23,7 +24,7 @@ public class InstituteOperationsController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
-    public java.util.Map<String, Object> getWorkspace(
+    public Map<String, Object> getWorkspace(
             @PathVariable Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
@@ -32,7 +33,7 @@ public class InstituteOperationsController {
 
     @PatchMapping("/profile")
     @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
-    public java.util.Map<String, Object> updateProfile(@PathVariable Long instituteId,
+    public Map<String, Object> updateProfile(@PathVariable Long instituteId,
             @Valid @RequestBody UpdateInstituteProfileRequest request, @AuthenticationPrincipal AuthPrincipal principal) {
         return service.updateProfile(instituteId, request, principal);
     }
@@ -48,7 +49,7 @@ public class InstituteOperationsController {
 
     @GetMapping("/faculty")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
-    public List<java.util.Map<String, Object>> listFaculty(
+    public List<Map<String, Object>> listFaculty(
             @PathVariable Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
@@ -58,7 +59,7 @@ public class InstituteOperationsController {
     @PostMapping("/faculty")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
-    public java.util.Map<String, Object> registerFaculty(
+    public Map<String, Object> registerFaculty(
             @PathVariable Long instituteId,
             @Valid @RequestBody RegisterFacultyRequest request,
             @AuthenticationPrincipal AuthPrincipal principal
@@ -68,7 +69,7 @@ public class InstituteOperationsController {
 
     @GetMapping("/students")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
-    public List<java.util.Map<String, Object>> listStudents(
+    public List<Map<String, Object>> listStudents(
             @PathVariable Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
@@ -121,7 +122,7 @@ public class InstituteOperationsController {
     public InstituteEnrollmentEntity updateEnrollmentStatus(
             @PathVariable Long instituteId,
             @PathVariable Long enrollmentId,
-            @RequestBody java.util.Map<String, String> body,
+            @RequestBody Map<String, String> body,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         return service.updateEnrollmentStatus(instituteId, enrollmentId, body.get("status"), principal);

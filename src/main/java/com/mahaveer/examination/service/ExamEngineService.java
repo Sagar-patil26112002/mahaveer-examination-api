@@ -4,7 +4,16 @@ import com.mahaveer.examination.entity.*;
 import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.PhaseDtos.*;
+import java.time.temporal.ChronoUnit;
+import java.util.Collections;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,12 +26,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 @Service
 @RequiredArgsConstructor
 public class ExamEngineService {
 
     private final InstituteOperationsService instituteOperationsService;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private final JdbcTemplate jdbc;
     private final UserRepository userRepository;
     private final InstituteFacultyRepository facultyRepository;
     private final InstituteRepository instituteRepository;
@@ -30,6 +44,7 @@ public class ExamEngineService {
     private final SubjectRepository subjectRepository;
     private final TestRepository testRepository;
     private final TestQuestionRepository testQuestionRepository;
+    private final QuestionMappingRepository questionMappings;
     private final QuestionRepository questionRepository;
     private final QuestionOptionRepository optionRepository;
     private final ExamEntitlementRepository entitlementRepository;
@@ -39,6 +54,8 @@ public class ExamEngineService {
     private final TestAttemptRepository attemptRepository;
     private final StudentAnswerRepository answerRepository;
     private final AuditLogRepository auditLogRepository;
+
+    private static final int STRICT_VIOLATION_LIMIT = 5;
 
     public List<Map<String, Object>> listTests(AuthPrincipal principal) {
         RoleType role = principal.role();
@@ -59,6 +76,9 @@ public class ExamEngineService {
             row.put("examCode", t.getExamCode());
             row.put("category", t.getCategory());
             row.put("durationMinutes", t.getDurationMinutes());
+            row.put("opensAt", t.getOpensAt());
+            row.put("closesAt", t.getClosesAt());
+            row.put("strictMode", t.isStrictMode());
             row.put("correctMarks", t.getCorrectMarks());
             row.put("incorrectMarks", t.getIncorrectMarks());
             row.put("unattemptedMarks", t.getUnattemptedMarks());
@@ -67,7 +87,7 @@ public class ExamEngineService {
             row.put("attemptLimit", t.getAttemptLimit());
             List<Long> assignedBatchIds = assignments.stream()
                     .map(ExamAssignmentEntity::getBatchId)
-                    .filter(java.util.Objects::nonNull)
+                    .filter(Objects::nonNull)
                     .distinct()
                     .toList();
             row.put("questionIds", qIds);
@@ -122,7 +142,7 @@ public class ExamEngineService {
                 .toList();
     }
 
-    private java.util.Optional<ExamAssignmentEntity> matchingAssignment(TestEntity test,
+    private Optional<ExamAssignmentEntity> matchingAssignment(TestEntity test,
             List<InstituteEnrollmentEntity> enrollments) {
         return enrollments.stream()
                 .filter(enrollment -> test.getOwnerInstituteId() == null
@@ -133,12 +153,61 @@ public class ExamEngineService {
                 .findFirst();
     }
 
+    @Transactional(readOnly = true)
+    public StaffAttemptReport reviewAttempts(AuthPrincipal principal) {
+        int limit = 100;
+        var page = PageRequest.of(0, limit + 1);
+        List<TestAttemptEntity> attempts;
+        if (principal.role() == RoleType.PLATFORM_ADMIN) {
+            attempts = attemptRepository.findAllByOrderByStartedAtDesc(page);
+        } else {
+            Set<Long> institutes = staffInstituteIds(principal);
+            if (institutes.isEmpty()) return new StaffAttemptReport(List.of(), List.of(), false);
+            boolean teacher = principal.role() == RoleType.INSTITUTE_TEACHER;
+            List<Long> batches = teacher ? institutes.stream()
+                    .flatMap(id -> instituteOperationsService.listBatches(id, principal).stream())
+                    .map(BatchEntity::getId).toList() : List.of(-1L);
+            if (batches.isEmpty()) return new StaffAttemptReport(List.of(), List.of(), false);
+            attempts = attemptRepository.findStaffAttempts(institutes, teacher, batches, page);
+        }
+        List<StaffAttemptRow> rows = new ArrayList<>();
+        record TopicKey(String subject, String topic) {}
+        Map<TopicKey, int[]> totals = new LinkedHashMap<>();
+        for (TestAttemptEntity attempt : attempts.stream().limit(limit).toList()) {
+            TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
+            String name = userRepository.findById(attempt.getUserId()).map(UserEntity::getFullName).orElse("Student");
+            String batch = attempt.getAssignmentId() == null ? null : assignmentRepository.findById(attempt.getAssignmentId())
+                    .map(ExamAssignmentEntity::getBatchId).flatMap(batchRepository::findById).map(BatchEntity::getName).orElse(null);
+            boolean submitted = "SUBMITTED".equals(attempt.getStatus());
+            String status = submitted ? "SUBMITTED" : Instant.now().isBefore(attempt.getExpiresAt()) ? "IN_PROGRESS" : "EXPIRED";
+            rows.add(new StaffAttemptRow(attempt.getId(), name, test.getTitle(), batch, status, attempt.getStartedAt(),
+                    attempt.getSubmittedAt(), attempt.getDraftSavedAt(), submitted ? attempt.getScore() : null,
+                    submitted ? attempt.getMaxScore() : null, attempt.getStrictViolations(),
+                    attempt.getStrictViolations() >= STRICT_VIOLATION_LIMIT, recentActivity(attempt.getId())));
+            if (submitted) {
+                for (StudentAnswerEntity answer : answerRepository.findByAttemptId(attempt.getId())) {
+                    if (answer.getSelectedOption() == null) continue;
+                    questionRepository.findById(answer.getQuestionId()).ifPresent(question -> {
+                        int[] count = totals.computeIfAbsent(new TopicKey(subjectName(question), question.getTopic()), key -> new int[2]);
+                        count[1]++;
+                        if (answer.getSelectedOption().equals(displayedCorrectOption(test, attempt, question))) count[0]++;
+                    });
+                }
+            }
+        }
+        var topics = totals.entrySet().stream().map(entry -> new TopicAccuracy(
+                entry.getKey().subject(), entry.getKey().topic(), entry.getValue()[0], entry.getValue()[1])).toList();
+        return new StaffAttemptReport(rows, topics, attempts.size() > limit);
+    }
+
     public List<Map<String, Object>> listMyAttempts(Long userId) {
         List<TestAttemptEntity> attempts = attemptRepository.findByUserIdOrderByStartedAtDesc(userId);
         List<Map<String, Object>> out = new ArrayList<>();
         for (TestAttemptEntity a : attempts) {
             if (!"SUBMITTED".equals(a.getStatus())) continue;
             TestEntity test = testRepository.findById(a.getTestId()).orElse(null);
+            if (test != null && !released(test.getReleaseScoresAt())) continue;
+            boolean showSolutions = test == null || released(test.getReleaseSolutionsAt());
             List<StudentAnswerEntity> answers = answerRepository.findByAttemptId(a.getId());
             int totalTimeSec = answers.stream()
                     .mapToInt(ans -> ans.getTimeSpentSec() != null ? ans.getTimeSpentSec() : 0)
@@ -150,13 +219,14 @@ public class ExamEngineService {
                 rec.put("selectedOption", ans.getSelectedOption());
                 rec.put("paletteState", ans.getPaletteState());
                 rec.put("timeSpentSec", ans.getTimeSpentSec());
-                questionRepository.findById(ans.getQuestionId()).ifPresent(question -> {
+                if (showSolutions) questionRepository.findById(ans.getQuestionId()).ifPresent(question -> {
                     Map<String, Object> review = new LinkedHashMap<>();
                     review.put("id", question.getId());
                     review.put("subject", subjectName(question));
                     review.put("chapter", question.getChapter());
                     review.put("stem", question.getStem());
-                    review.put("correctOption", question.getCorrectOption());
+                    review.put("topic", question.getTopic());
+                    review.put("correctOption", test == null ? question.getCorrectOption() : displayedCorrectOption(test, a, question));
                     review.put("explanation", question.getExplanation());
                     rec.put("review", review);
                 });
@@ -186,9 +256,25 @@ public class ExamEngineService {
         return subjectRepository.findById(question.getSubjectId()).map(SubjectEntity::getName).orElse("General");
     }
 
+    private boolean released(Instant releaseAt) {
+        return releaseAt == null || !Instant.now().isBefore(releaseAt);
+    }
+
     @Transactional
     public TestEntity createTest(CreateTestRequest req, AuthPrincipal principal) {
-        String scope = req.accessScope().trim().toUpperCase(java.util.Locale.ROOT);
+        if ((req.opensAt() == null) != (req.closesAt() == null)
+                || (req.opensAt() != null && !req.opensAt().isBefore(req.closesAt()))) {
+            throw new IllegalArgumentException("Enter a valid exam start and closing time");
+        }
+        boolean strictMode = Boolean.TRUE.equals(req.strictMode());
+        if (strictMode && req.closesAt() == null) {
+            throw new IllegalArgumentException("Strict Mode requires an exam opening and closing time");
+        }
+        Instant solutionsAt = req.releaseSolutionsAt() == null ? req.closesAt() : req.releaseSolutionsAt();
+        if (req.closesAt() != null && solutionsAt.isBefore(req.closesAt())) {
+            throw new IllegalArgumentException("Solutions cannot be released before the exam closes");
+        }
+        String scope = req.accessScope().trim().toUpperCase(Locale.ROOT);
         if (principal.role() != RoleType.PLATFORM_ADMIN
                 && (req.ownerInstituteId() == null || !"INSTITUTE_ASSIGNED".equals(scope))) {
             throw new AccessDeniedException("Institute staff can create only institute-assigned tests");
@@ -201,17 +287,31 @@ public class ExamEngineService {
                 || questions.stream().anyMatch(q -> q.isPracticeOnly() || !"PUBLISHED".equals(q.getQaStatus()))) {
             throw new IllegalArgumentException("Select distinct published exam questions");
         }
+        var mappings = questionMappings.findByQuestionIdIn(req.questionIds()).stream()
+                .collect(Collectors.groupingBy(QuestionMappingEntity::getQuestionId));
+        if (questions.stream().anyMatch(question -> mappings.containsKey(question.getId())
+                && mappings.get(question.getId()).stream().noneMatch(mapping -> req.examCode().trim().equalsIgnoreCase(mapping.getExamCode())))) {
+            throw new IllegalArgumentException("One or more questions are mapped to another exam track");
+        }
         TestEntity test = testRepository.save(TestEntity.builder()
                 .title(req.title().trim())
                 .subtitle(req.subtitle())
                 .examCode(req.examCode().trim().toUpperCase())
                 .category(req.category().trim())
                 .durationMinutes(req.durationMinutes())
+                .shuffleQuestions(strictMode || Boolean.TRUE.equals(req.shuffleQuestions()))
+                .shuffleChoices(strictMode || Boolean.TRUE.equals(req.shuffleChoices()))
+                .recordActivity(strictMode || Boolean.TRUE.equals(req.recordActivity()))
+                .strictMode(strictMode)
+                .opensAt(req.opensAt())
+                .closesAt(req.closesAt())
+                .releaseScoresAt(req.releaseScoresAt())
+                .releaseSolutionsAt(solutionsAt)
                 .correctMarks(req.correctMarks() != null ? req.correctMarks() : new BigDecimal("4.00"))
                 .incorrectMarks(req.incorrectMarks() != null ? req.incorrectMarks() : new BigDecimal("-1.00"))
                 .accessScope(scope)
                 .priceInr(req.priceInr())
-                .attemptLimit(req.attemptLimit() != null ? req.attemptLimit() : 1)
+                .attemptLimit(strictMode || req.attemptLimit() == null ? 1 : req.attemptLimit())
                 .ownerInstituteId(req.ownerInstituteId())
                 .createdByUserId(principal != null ? principal.userId() : null)
                 .build());
@@ -258,12 +358,38 @@ public class ExamEngineService {
      * Mandatory Server-Side Entitlement Validation (PDF Section 17.1 & ACCESS-01..ACCESS-04).
      */
     @Transactional
-    public StartAttemptResponse startAttempt(Long testId, AuthPrincipal principal) {
+    public StartAttemptResponse startAttempt(Long testId, AuthPrincipal principal, String editor,
+                                             boolean takeover, boolean fullscreen) {
         // Serialize the count and insert for this student before reading any attempt rows.
         userRepository.findForUpdateById(principal.userId())
                 .orElseThrow(() -> new AccessDeniedException("Student account is unavailable"));
         TestEntity test = testRepository.findById(testId)
                 .orElseThrow(() -> new IllegalArgumentException("Test not found: " + testId));
+
+        Instant now = Instant.now();
+        if (test.getOpensAt() != null && now.isBefore(test.getOpensAt())) {
+            throw new IllegalStateException("The exam has not opened yet");
+        }
+        if (test.getClosesAt() != null && !now.isBefore(test.getClosesAt())) {
+            throw new IllegalStateException("The exam window is closed");
+        }
+
+        if (test.isStrictMode() && !fullscreen) {
+            throw new IllegalStateException("Enter fullscreen before starting or resuming this exam");
+        }
+
+        var existingAttempt = attemptRepository.findFirstByUserIdAndTestIdAndStatusAndExpiresAtAfterOrderByIdDesc(
+                principal.userId(), testId, "IN_PROGRESS", Instant.now());
+        if (existingAttempt.isPresent()) {
+            TestAttemptEntity attempt = attemptRepository.findForUpdateById(existingAttempt.get().getId()).orElseThrow();
+            if ("IN_PROGRESS".equals(attempt.getStatus()) && Instant.now().isBefore(attempt.getExpiresAt())) {
+                if (attempt.getEditorId() != null && !editor.equals(attempt.getEditorId()) && !takeover) {
+                    throw new IllegalStateException("Exam is open in another session");
+                }
+                attempt.setEditorId(editor);
+                return attemptResponse(test, attempt);
+            }
+        }
 
         long priorAttempts = attemptRepository.countByUserIdAndTestId(principal.userId(), testId);
         if (priorAttempts >= test.getAttemptLimit()) {
@@ -298,28 +424,20 @@ public class ExamEngineService {
             }
         }
 
-        Instant startedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant startedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         Instant expiresAt = startedAt.plusSeconds(60L * test.getDurationMinutes());
+        if (test.getClosesAt() != null && test.getClosesAt().isBefore(expiresAt)) expiresAt = test.getClosesAt();
         TestAttemptEntity attempt = attemptRepository.save(TestAttemptEntity.builder()
                 .testId(testId)
                 .userId(principal.userId())
+                .editorId(editor)
+                .shuffleSeed(test.isShuffleQuestions() || test.isShuffleChoices() ? ThreadLocalRandom.current().nextLong() : null)
                 .startedAt(startedAt)
                 .expiresAt(expiresAt)
                 .entitlementId(entitlementId)
                 .assignmentId(assignmentId)
                 .status("IN_PROGRESS")
                 .build());
-
-        List<TestQuestionEntity> tqs = testQuestionRepository.findByTestIdOrderBySortOrderAsc(testId);
-        List<QuestionPayload> payloads = new ArrayList<>();
-        for (TestQuestionEntity tq : tqs) {
-            QuestionEntity q = questionRepository.findById(tq.getQuestionId()).orElseThrow();
-            Map<String, String> opts = new LinkedHashMap<>();
-            for (QuestionOptionEntity o : optionRepository.findByQuestionIdOrderByOptionKeyAsc(q.getId())) {
-                opts.put(o.getOptionKey(), o.getOptionText());
-            }
-            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), subjectName(q), q.getChapter(), q.getDifficulty(), q.getPyqTag(), opts));
-        }
 
         auditLogRepository.save(AuditLogEntity.builder()
                 .actorUserId(principal.userId())
@@ -329,33 +447,159 @@ public class ExamEngineService {
                 .detail("Started attempt " + attempt.getId() + " for test " + testId)
                 .build());
 
-        return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(), test.getDurationMinutes(), expiresAt, payloads);
+        return attemptResponse(test, attempt);
+    }
+
+    private StartAttemptResponse attemptResponse(TestEntity test, TestAttemptEntity attempt) {
+        List<TestQuestionEntity> tqs = orderedQuestions(test, attempt);
+        List<QuestionPayload> payloads = new ArrayList<>();
+        for (TestQuestionEntity tq : tqs) {
+            QuestionEntity q = questionRepository.findById(tq.getQuestionId()).orElseThrow();
+            Map<String, String> opts = new LinkedHashMap<>();
+            displayedOptions(test, attempt, q).forEach((key, option) -> opts.put(key, option.getOptionText()));
+            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), subjectName(q), q.getChapter(), q.getDifficulty(), q.getPyqTag(), opts));
+        }
+
+        return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(),
+                test.getDurationMinutes(), attempt.getExpiresAt(), payloads, draftAnswers(attempt), test.isRecordActivity(),
+                test.isStrictMode(), attempt.getStrictViolations(), STRICT_VIOLATION_LIMIT);
+    }
+
+    private List<TestQuestionEntity> orderedQuestions(TestEntity test, TestAttemptEntity attempt) {
+        var questions = new ArrayList<>(testQuestionRepository.findByTestIdOrderBySortOrderAsc(test.getId()));
+        if (attempt.getShuffleSeed() != null && test.isShuffleQuestions()) {
+            Collections.shuffle(questions, new Random(attempt.getShuffleSeed()));
+        }
+        return questions;
+    }
+
+    private Map<String, QuestionOptionEntity> displayedOptions(TestEntity test, TestAttemptEntity attempt, QuestionEntity question) {
+        var options = new ArrayList<>(optionRepository.findByQuestionIdOrderByOptionKeyAsc(question.getId()));
+        var displayed = new LinkedHashMap<String, QuestionOptionEntity>();
+        if (attempt.getShuffleSeed() == null || !test.isShuffleChoices() || question.isKeepChoiceOrder()) {
+            options.forEach(option -> displayed.put(option.getOptionKey(), option));
+            return displayed;
+        }
+        var keys = options.stream().map(QuestionOptionEntity::getOptionKey).toList();
+        Collections.shuffle(options, new Random(attempt.getShuffleSeed() ^ question.getId()));
+        for (int index = 0; index < options.size(); index++) displayed.put(keys.get(index), options.get(index));
+        return displayed;
+    }
+
+    private String displayedCorrectOption(TestEntity test, TestAttemptEntity attempt, QuestionEntity question) {
+        if (attempt.getShuffleSeed() == null || !test.isShuffleChoices() || question.isKeepChoiceOrder()) {
+            return question.getCorrectOption();
+        }
+        return displayedOptions(test, attempt, question).entrySet().stream()
+                .filter(entry -> entry.getValue().getOptionKey().equals(question.getCorrectOption()))
+                .map(Map.Entry::getKey).findFirst().orElse(question.getCorrectOption());
+    }
+
+    private List<SubmitAnswerItem> draftAnswers(TestAttemptEntity attempt) {
+        return attempt.getDraftAnswers() == null ? List.of() : JSON.readValue(attempt.getDraftAnswers(),
+                new TypeReference<List<SubmitAnswerItem>>() {});
     }
 
     @Transactional
-    public SubmitAttemptResponse submitAttempt(Long attemptId, SubmitAttemptRequest req, AuthPrincipal principal) {
-        TestAttemptEntity attempt = attemptRepository.findForUpdateById(attemptId)
-                .orElseThrow(() -> new IllegalArgumentException("Attempt not found: " + attemptId));
-        if (!attempt.getUserId().equals(principal.userId())) {
-            throw new AccessDeniedException("Cannot submit another student's attempt");
-        }
-        if ("SUBMITTED".equals(attempt.getStatus())) {
-            throw new IllegalStateException("Attempt already submitted");
-        }
-
-        if (!Instant.now().isBefore(attempt.getExpiresAt())) {
+    public void saveDraft(Long attemptId, SubmitAttemptRequest request, AuthPrincipal principal, String editor) {
+        TestAttemptEntity attempt = editableAttempt(attemptId, principal, editor);
+        if (!"IN_PROGRESS".equals(attempt.getStatus()) || !Instant.now().isBefore(attempt.getExpiresAt())) {
             throw new IllegalStateException("Exam submission deadline has passed");
         }
+        Set<Long> questions = testQuestionRepository.findByTestIdOrderBySortOrderAsc(attempt.getTestId()).stream()
+                .map(TestQuestionEntity::getQuestionId).collect(Collectors.toSet());
+        if (request.answers().size() > questions.size()
+                || request.answers().stream().anyMatch(answer -> !questions.contains(answer.questionId()))) {
+            throw new IllegalArgumentException("Draft contains invalid questions");
+        }
+        attempt.setDraftAnswers(JSON.writeValueAsString(request.answers()));
+        attempt.setDraftSavedAt(Instant.now());
+    }
 
+    @Transactional
+    public ExamActivityResult recordActivity(Long id, RecordExamActivityRequest request, AuthPrincipal principal, String editor) {
+        String type = request.type();
+        if (!Set.of("TAB_HIDDEN", "FULLSCREEN_EXIT", "RECONNECTED").contains(type)) {
+            throw new IllegalArgumentException("Unknown exam activity");
+        }
+        TestAttemptEntity attempt = editableAttempt(id, principal, editor);
+        if ("IN_PROGRESS".equals(attempt.getStatus()) && Instant.now().isBefore(attempt.getExpiresAt())) {
+            TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
+            if (test.isStrictMode() && !"RECONNECTED".equals(type)) {
+                recordStrictViolation(attempt, request);
+            } else if (test.isRecordActivity()) {
+                Integer count = jdbc.queryForObject(
+                        "select count(*) from exam_attempt_events where attempt_id = ? and client_event_id is null",
+                        Integer.class, id);
+                if (count < (test.isStrictMode() ? 5 : 100)) {
+                    jdbc.update("insert into exam_attempt_events (attempt_id, event_type) values (?, ?)", id, type);
+                }
+            }
+        }
+        int violations = attempt.getStrictViolations();
+        return new ExamActivityResult(violations, violations >= STRICT_VIOLATION_LIMIT);
+    }
+
+    private void recordStrictViolation(TestAttemptEntity attempt, RecordExamActivityRequest request) {
+        if (request.eventId() == null) throw new IllegalArgumentException("Strict Mode requires an event ID");
+        String eventId = request.eventId().toString();
+        Long id = attempt.getId();
+        Integer existing = jdbc.queryForObject("""
+                select count(*) from exam_attempt_events where attempt_id = ? and client_event_id = ?
+                """, Integer.class, id, eventId);
+        if (existing > 0) return;
+        jdbc.update("insert into exam_attempt_events (attempt_id, event_type, client_event_id) values (?, ?, ?)",
+                id, request.type(), eventId);
+        int violations = attempt.getStrictViolations() + 1;
+        attempt.setStrictViolations(violations);
+        if (violations >= STRICT_VIOLATION_LIMIT) grade(attempt, draftAnswers(attempt));
+    }
+
+    private List<ExamActivity> recentActivity(Long id) {
+        return jdbc.query("""
+                select event_type, recorded_at from exam_attempt_events
+                where attempt_id = ? order by id desc limit 12
+                """, (row, index) -> new ExamActivity(row.getString(1), row.getTimestamp(2).toInstant()), id);
+    }
+
+    private TestAttemptEntity editableAttempt(Long id, AuthPrincipal principal, String editor) {
+        TestAttemptEntity attempt = attemptRepository.findForUpdateById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Attempt not found"));
+        if (!attempt.getUserId().equals(principal.userId())) {
+            throw new AccessDeniedException("Attempt belongs to another student");
+        }
+        if (!editor.equals(attempt.getEditorId())) {
+            throw new IllegalStateException("Exam editing moved to another session");
+        }
+        return attempt;
+    }
+
+    @Transactional
+    public void finalizeExpiredAttempt(Long id) {
+        attemptRepository.findForUpdateById(id)
+                .filter(attempt -> "IN_PROGRESS".equals(attempt.getStatus()) && !Instant.now().isBefore(attempt.getExpiresAt()))
+                .ifPresent(attempt -> grade(attempt, draftAnswers(attempt)));
+    }
+
+    @Transactional
+    public SubmitAttemptResponse submitAttempt(Long attemptId, SubmitAttemptRequest req, AuthPrincipal principal, String editor) {
+        TestAttemptEntity attempt = editableAttempt(attemptId, principal, editor);
+        if (!"IN_PROGRESS".equals(attempt.getStatus()) || !Instant.now().isBefore(attempt.getExpiresAt())) {
+            throw new IllegalStateException("Exam submission deadline has passed or the exam was submitted");
+        }
+        return grade(attempt, req.answers());
+    }
+
+    private SubmitAttemptResponse grade(TestAttemptEntity attempt, List<SubmitAnswerItem> answers) {
         TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
-        List<TestQuestionEntity> testQuestions = testQuestionRepository.findByTestIdOrderBySortOrderAsc(test.getId());
+        List<TestQuestionEntity> testQuestions = orderedQuestions(test, attempt);
 
         int correct = 0;
         int incorrect = 0;
         int unattempted = 0;
 
         Map<Long, SubmitAnswerItem> answerMap = new LinkedHashMap<>();
-        for (SubmitAnswerItem item : req.answers()) {
+        for (SubmitAnswerItem item : answers) {
             answerMap.put(item.questionId(), item);
         }
 
@@ -368,7 +612,7 @@ public class ExamEngineService {
 
             if (chosen == null) {
                 unattempted++;
-            } else if (chosen.equals(q.getCorrectOption())) {
+            } else if (chosen.equals(displayedCorrectOption(test, attempt, q))) {
                 correct++;
             } else {
                 incorrect++;
@@ -392,10 +636,14 @@ public class ExamEngineService {
         attempt.setUnattemptedCount(unattempted);
         attempt.setScore(score);
         attempt.setMaxScore(maxScore);
+        attempt.setDraftAnswers(null);
         attempt.setStatus("SUBMITTED");
         attempt.setSubmittedAt(Instant.now());
         attemptRepository.save(attempt);
 
+        if (!released(test.getReleaseScoresAt())) {
+            return new SubmitAttemptResponse(attempt.getId(), null, null, null, null, null);
+        }
         return new SubmitAttemptResponse(attempt.getId(), score, maxScore, correct, incorrect, unattempted);
     }
 }

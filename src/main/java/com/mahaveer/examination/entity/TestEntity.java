@@ -32,6 +32,30 @@ public class TestEntity {
     @Column(name = "duration_minutes", nullable = false)
     private Integer durationMinutes;
 
+    @Column(name = "shuffle_questions", nullable = false)
+    private boolean shuffleQuestions;
+
+    @Column(name = "shuffle_choices", nullable = false)
+    private boolean shuffleChoices;
+
+    @Column(name = "record_activity", nullable = false)
+    private boolean recordActivity;
+
+    @Column(name = "strict_mode", nullable = false)
+    private boolean strictMode;
+
+    @Column(name = "opens_at")
+    private Instant opensAt;
+
+    @Column(name = "closes_at")
+    private Instant closesAt;
+
+    @Column(name = "release_scores_at")
+    private Instant releaseScoresAt;
+
+    @Column(name = "release_solutions_at")
+    private Instant releaseSolutionsAt;
+
     @Column(name = "correct_marks", nullable = false, precision = 5, scale = 2)
     @Builder.Default
     private BigDecimal correctMarks = new BigDecimal("4.00");
