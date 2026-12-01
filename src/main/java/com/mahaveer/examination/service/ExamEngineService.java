@@ -229,8 +229,15 @@ public class ExamEngineService {
     @Transactional
     public ExamAssignmentEntity assignTestToBatch(Long instituteId, AssignTestRequest req, AuthPrincipal principal) {
         instituteOperationsService.requireActiveInstituteAccess(instituteId, principal);
-        if (req.batchId() != null && !batchRepository.existsByIdAndInstituteId(req.batchId(), instituteId)) {
-            throw new AccessDeniedException("Batch belongs to another institute");
+        if (principal.role() == RoleType.INSTITUTE_TEACHER && req.batchId() == null) {
+            throw new AccessDeniedException("Choose a batch assigned to you");
+        }
+        if (req.batchId() != null) {
+            batchRepository.findById(req.batchId())
+                    .filter(batch -> instituteId.equals(batch.getInstituteId()) && !Boolean.TRUE.equals(batch.getIsArchived()))
+                    .filter(batch -> principal.role() != RoleType.INSTITUTE_TEACHER
+                            || principal.userId().equals(batch.getTeacherUserId()))
+                    .orElseThrow(() -> new AccessDeniedException("Batch is outside your assignment scope"));
         }
         TestEntity test = testRepository.findById(req.testId())
                 .orElseThrow(() -> new IllegalArgumentException("Test not found"));

@@ -38,6 +38,33 @@ public class InstituteOperationsService {
         return Map.of("institute", institute, "branches", branches);
     }
 
+    @Transactional
+    public Map<String, Object> updateProfile(Long instituteId, UpdateInstituteProfileRequest request, AuthPrincipal principal) {
+        InstituteEntity institute = verifyInstituteAccessAndActive(instituteId, principal, true);
+        institute.setName(request.name().strip());
+        institute.setCity(request.city().strip());
+        auditLogRepository.save(AuditLogEntity.builder().actorUserId(principal.userId())
+                .actorRole(principal.role().name()).actionType("INSTITUTE_PROFILE_UPDATED")
+                .scope("Settings").detail("Institute " + instituteId).build());
+        return getWorkspace(instituteId, principal);
+    }
+
+    @Transactional
+    public BatchEntity updateBatchTeacher(Long instituteId, Long batchId, Long teacherUserId, AuthPrincipal principal) {
+        verifyInstituteAccessAndActive(instituteId, principal, true);
+        BatchEntity batch = batchRepository.findById(batchId)
+                .filter(b -> instituteId.equals(b.getInstituteId()) && !Boolean.TRUE.equals(b.getIsArchived()))
+                .orElseThrow(() -> new AccessDeniedException("Batch is outside this institute"));
+        if (teacherUserId != null && !facultyRepository.existsByInstituteIdAndUserIdAndStatus(instituteId, teacherUserId, "ACTIVE")) {
+            throw new IllegalArgumentException("Choose an active teacher from this institute");
+        }
+        batch.setTeacherUserId(teacherUserId);
+        auditLogRepository.save(AuditLogEntity.builder().actorUserId(principal.userId())
+                .actorRole(principal.role().name()).actionType("BATCH_TEACHER_UPDATED")
+                .scope("Settings").detail("Batch " + batchId + " teacher " + teacherUserId).build());
+        return batch;
+    }
+
     public void requireActiveInstituteAccess(Long instituteId, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, true);
     }
@@ -136,8 +163,15 @@ public class InstituteOperationsService {
 
     public List<java.util.Map<String, Object>> listEnrolledStudents(Long instituteId, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, false);
+        var assignedBatches = principal.role() == RoleType.INSTITUTE_TEACHER
+                ? listBatches(instituteId, principal).stream().map(BatchEntity::getId)
+                        .collect(java.util.stream.Collectors.toSet())
+                : java.util.Set.<Long>of();
         List<java.util.Map<String, Object>> out = new ArrayList<>();
         for (InstituteEnrollmentEntity e : enrollmentRepository.findByInstituteIdAndStatus(instituteId, "ACTIVE")) {
+            if (principal.role() == RoleType.INSTITUTE_TEACHER
+                    && batchStudentRepository.findByEnrollmentIdAndStatus(e.getId(), "ACTIVE").stream()
+                            .noneMatch(membership -> assignedBatches.contains(membership.getBatchId()))) continue;
             UserEntity u = userRepository.findById(e.getUserId()).orElse(null);
             if (u == null) continue;
             java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
@@ -155,7 +189,9 @@ public class InstituteOperationsService {
 
     public List<BatchEntity> listBatches(Long instituteId, AuthPrincipal principal) {
         verifyInstituteAccessAndActive(instituteId, principal, false);
-        return batchRepository.findByInstituteIdAndIsArchivedFalse(instituteId);
+        return batchRepository.findByInstituteIdAndIsArchivedFalse(instituteId).stream()
+                .filter(batch -> principal.role() != RoleType.INSTITUTE_TEACHER
+                        || principal.userId().equals(batch.getTeacherUserId())).toList();
     }
 
     @Transactional

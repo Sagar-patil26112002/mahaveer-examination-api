@@ -12,6 +12,11 @@ import java.util.Map;
 public class PhaseDtos {
 
     // Phase 3: Institute Batches & Students
+    public record UpdateInstituteProfileRequest(
+            @NotBlank @jakarta.validation.constraints.Size(max = 200) String name,
+            @NotBlank @jakarta.validation.constraints.Size(max = 120) String city
+    ) {}
+
     public record CreateBatchRequest(
             @NotBlank String name,
             @NotBlank String targetExamCode,
@@ -62,7 +67,8 @@ public class PhaseDtos {
 
     public record CreateQuestionRequest(
             @NotBlank String code,
-            @NotBlank String subjectName,
+            String subjectName,
+            Long subjectId,
             @NotBlank String classLevel,
             @NotBlank String chapter,
             @NotBlank String topic,

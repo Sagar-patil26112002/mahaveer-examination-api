@@ -1,6 +1,10 @@
 package com.mahaveer.examination.controller;
 
 import com.mahaveer.examination.entity.ExamDefinitionEntity;
+import com.mahaveer.examination.entity.SubjectEntity;
+import com.mahaveer.examination.service.SubjectCatalogService;
+import org.springframework.transaction.annotation.Transactional;
+import java.util.LinkedHashSet;
 import com.mahaveer.examination.repository.ExamDefinitionRepository;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.dto.ApiDtos.CreateExamTrackRequest;
@@ -20,6 +24,7 @@ import java.util.List;
 public class ExamCatalogController {
 
     private final ExamDefinitionRepository examDefinitionRepository;
+    private final SubjectCatalogService subjects;
 
     @GetMapping
     public List<ExamDefinitionEntity> listActiveExams() {
@@ -28,7 +33,8 @@ public class ExamCatalogController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
+    @PreAuthorize("hasRole('PLATFORM_ADMIN')")
+    @Transactional
     public ExamDefinitionEntity createExamTrack(
             @Valid @RequestBody CreateExamTrackRequest req,
             @AuthenticationPrincipal AuthPrincipal principal) {
@@ -36,9 +42,13 @@ public class ExamCatalogController {
         if (examDefinitionRepository.existsByCodeIgnoreCase(code)) {
             throw new IllegalStateException("Exam code already exists: " + code);
         }
-        String subjectsCsv = req.subjects() != null && !req.subjects().isEmpty()
-                ? String.join(",", req.subjects())
-                : "General Studies";
+        var selected = new LinkedHashSet<SubjectEntity>();
+        if (req.subjectIds() != null) {
+            req.subjectIds().forEach(id -> selected.add(subjects.requireActive(id, null)));
+        } else if (req.subjects() != null) {
+            req.subjects().forEach(name -> selected.add(subjects.requireActive(null, name)));
+        }
+        if (selected.isEmpty()) throw new IllegalArgumentException("Select at least one subject from Settings");
 
         return examDefinitionRepository.save(ExamDefinitionEntity.builder()
                 .code(code)
@@ -50,7 +60,7 @@ public class ExamCatalogController {
                 .defaultIncorrectMarks(
                         req.defaultIncorrectMarks() != null ? req.defaultIncorrectMarks() : new BigDecimal("-1.00"))
                 .defaultDurationMinutes(req.defaultDurationMinutes() != null ? req.defaultDurationMinutes() : 60)
-                .subjectsCsv(subjectsCsv)
+                .linkedSubjects(selected)
                 .isActive(true)
                 .createdByUserId(principal != null ? principal.userId() : null)
                 .build());

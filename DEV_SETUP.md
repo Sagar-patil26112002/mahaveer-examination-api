@@ -13,7 +13,9 @@ Start the API against a fresh MySQL schema to apply V1__init_schema.sql. Use V2 
 
 ## Create first-release content
 
-Create an exam track, then author and publish questions. Use **Practice only** for questions whose answers students can see during practice. Exam builders accept published exam questions. In **Dual Revenue Ledger**, publish a test series for the exam track to populate the student store.
+Start in **Platform Admin → Settings → Subjects**. Create at least one subject, then select it when creating an exam track or authoring a question. Use **Practice only** for questions whose answers students can see during practice. Exam builders accept published exam questions. In **Dual Revenue Ledger**, publish a test series for the exam track to populate the student store.
+
+Flyway applies V2 to add subject archiving and ID-based exam-track links. Existing question subjects and exam tracks are retained. In **Institute Admin → Settings → Staff & Access**, assign a registered teacher to a batch before the teacher manages its tests.
 
 ## Razorpay end-to-end verification
 

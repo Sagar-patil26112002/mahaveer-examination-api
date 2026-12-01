@@ -23,6 +23,21 @@ public class AuthController {
         return authService.getCurrentUser(principal);
     }
 
+    @PatchMapping("/me")
+    @PreAuthorize("isAuthenticated()")
+    public AuthResponse updateAccount(@AuthenticationPrincipal AuthPrincipal principal,
+                                      @Valid @RequestBody UpdateAccountRequest request) {
+        return authService.updateAccount(principal, request);
+    }
+
+    @PostMapping("/me/password")
+    @PreAuthorize("isAuthenticated()")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changePassword(@AuthenticationPrincipal AuthPrincipal principal,
+                               @Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(principal, request);
+    }
+
     @PostMapping("/login")
     public AuthResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);

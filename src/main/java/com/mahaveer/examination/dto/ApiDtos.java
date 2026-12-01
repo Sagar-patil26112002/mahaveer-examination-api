@@ -3,6 +3,7 @@ package com.mahaveer.examination.dto;
 import com.mahaveer.examination.entity.RoleType;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -52,6 +53,14 @@ public class ApiDtos {
             String message
     ) {}
 
+    public record UpdateAccountRequest(@NotBlank @Size(max = 160) String fullName) {}
+
+    public record ChangePasswordRequest(@NotBlank String currentPassword,
+                                        @NotBlank @Size(min = 8, max = 72) String newPassword) {
+        @Override
+        public String toString() { return "ChangePasswordRequest[credentials redacted]"; }
+    }
+
     public record CreateExamTrackRequest(
             @NotBlank String code,
             @NotBlank String name,
@@ -60,6 +69,7 @@ public class ApiDtos {
             BigDecimal defaultCorrectMarks,
             BigDecimal defaultIncorrectMarks,
             Integer defaultDurationMinutes,
-            List<String> subjects
+            List<String> subjects,
+            List<Long> subjectIds
     ) {}
 }

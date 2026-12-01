@@ -30,6 +30,22 @@ public class InstituteOperationsController {
         return service.getWorkspace(instituteId, principal);
     }
 
+    @PatchMapping("/profile")
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public java.util.Map<String, Object> updateProfile(@PathVariable Long instituteId,
+            @Valid @RequestBody UpdateInstituteProfileRequest request, @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.updateProfile(instituteId, request, principal);
+    }
+
+    public record BatchTeacherRequest(Long teacherUserId) {}
+
+    @PatchMapping("/batches/{batchId}/teacher")
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public BatchEntity updateBatchTeacher(@PathVariable Long instituteId, @PathVariable Long batchId,
+            @RequestBody BatchTeacherRequest request, @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.updateBatchTeacher(instituteId, batchId, request.teacherUserId(), principal);
+    }
+
     @GetMapping("/faculty")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public List<java.util.Map<String, Object>> listFaculty(

@@ -51,6 +51,29 @@ public class AuthService {
                                 context, resolveInstituteId(user));
         }
 
+        @Transactional
+        public AuthResponse updateAccount(AuthPrincipal principal, UpdateAccountRequest req) {
+                UserEntity user = userRepository.findForUpdateById(principal.userId())
+                                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                user.setFullName(req.fullName().strip());
+                user.setUpdatedAt(Instant.now());
+                return getCurrentUser(principal);
+        }
+
+        @Transactional
+        public void changePassword(AuthPrincipal principal, ChangePasswordRequest req) {
+                UserEntity user = userRepository.findForUpdateById(principal.userId())
+                                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                if (!passwordEncoder.matches(req.currentPassword(), user.getPasswordHash())) {
+                        throw new IllegalArgumentException("Current password is incorrect");
+                }
+                if (req.newPassword().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+                        throw new IllegalArgumentException("New password exceeds 72 UTF-8 bytes");
+                }
+                user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+                user.setUpdatedAt(Instant.now());
+        }
+
         private Long resolveInstituteId(UserEntity user) {
                 if (user.getPrimaryRole() == RoleType.INSTITUTE_ADMIN) {
                         return instituteRepository.findFirstByPrimaryAdminUserId(user.getId())

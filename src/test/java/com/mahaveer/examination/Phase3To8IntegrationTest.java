@@ -105,6 +105,21 @@ class Phase3To8IntegrationTest {
                 .andExpect(jsonPath("$.skippedCount").value(2))
                 .andExpect(jsonPath("$.errors.length()").value(2));
 
+        mockMvc.perform(post("/api/v1/subjects").header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/subjects").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(patch("/api/v1/institutes/" + instAId + "/profile")
+                        .header("Authorization", "Bearer " + instBToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Sankalp Academy\",\"city\":\"Mumbai\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/v1/institutes/" + instAId + "/profile")
+                        .header("Authorization", "Bearer " + instAToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Sankalp Academy\",\"city\":\"Mumbai\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.institute.city").value("Mumbai"));
+
         // 7. Create a Question & Publish it
         String qPayload = """
                 {
@@ -204,6 +219,45 @@ class Phase3To8IntegrationTest {
         mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + instAToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.title == 'Sankalp Batch Test')]").isNotEmpty());
+
+        var facultyResult = mockMvc.perform(post("/api/v1/institutes/" + instAId + "/faculty")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"fullName":"Assigned Teacher","email":"assigned.teacher@sankalp.in","password":"Teacher@2026"}
+                                """))
+                .andExpect(status().isCreated()).andReturn();
+        long teacherId = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(facultyResult.getResponse().getContentAsString()).path("userId").asLong();
+        String teacherToken = login("assigned.teacher@sankalp.in", "Teacher@2026");
+        String batchRoute = "/api/v1/institutes/" + instAId + "/batches";
+        mockMvc.perform(get(batchRoute).header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mockMvc.perform(post("/api/v1/institutes/" + instAId + "/assignments")
+                        .header("Authorization", "Bearer " + teacherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(assignment))
+                .andExpect(status().isForbidden());
+        String assignTeacher = "{\"teacherUserId\":" + teacherId + "}";
+        mockMvc.perform(patch(batchRoute + "/" + batchId + "/teacher")
+                        .header("Authorization", "Bearer " + instBToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(assignTeacher))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(batchRoute + "/" + batchId + "/teacher")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(assignTeacher))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(batchRoute).header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(post(batchRoute).header("Authorization", "Bearer " + teacherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Another Batch\",\"targetExamCode\":\"NEET\",\"academicYear\":\"2026-27\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/v1/auth/me").header("Authorization", "Bearer " + teacherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"fullName\":\"Updated Teacher\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.fullName").value("Updated Teacher"));
+        mockMvc.perform(post("/api/v1/auth/me/password").header("Authorization", "Bearer " + teacherToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"Teacher@2026\",\"newPassword\":\"Updated@2026\"}"))
+                .andExpect(status().isNoContent());
+        login("assigned.teacher@sankalp.in", "Updated@2026");
 
         // 9. ACCESS-02 & ACCESS-03: Unpaid external student blocked from both
         mockMvc.perform(post("/api/v1/exams/tests/" + paidTestId + "/start")

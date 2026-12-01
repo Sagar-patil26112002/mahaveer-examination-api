@@ -15,6 +15,7 @@ import java.util.List;
 public class QuestionBankService {
 
     private final SubjectRepository subjectRepository;
+    private final SubjectCatalogService subjectCatalog;
     private final QuestionRepository questionRepository;
     private final QuestionOptionRepository optionRepository;
     private final QuestionMappingRepository mappingRepository;
@@ -49,6 +50,7 @@ public class QuestionBankService {
             row.put("id", q.getId());
             row.put("code", q.getCode());
             row.put("subject", subjectName);
+            row.put("subjectId", q.getSubjectId());
             row.put("classLevel", q.getClassLevel());
             row.put("chapter", q.getChapter());
             row.put("topic", q.getTopic());
@@ -75,8 +77,7 @@ public class QuestionBankService {
             throw new IllegalStateException("Question code already exists: " + code);
         }
 
-        SubjectEntity subject = subjectRepository.findByNameIgnoreCase(req.subjectName().trim())
-                .orElseGet(() -> subjectRepository.save(SubjectEntity.builder().name(req.subjectName().trim()).build()));
+        SubjectEntity subject = subjectCatalog.requireActive(req.subjectId(), req.subjectName());
 
         QuestionEntity saved = questionRepository.save(QuestionEntity.builder()
                 .code(code)

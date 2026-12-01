@@ -3,6 +3,8 @@ package com.mahaveer.examination.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import java.math.BigDecimal;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 @Entity
 @Table(name = "exam_definitions")
@@ -42,6 +44,14 @@ public class ExamDefinitionEntity {
 
     @Column(name = "subjects_csv", length = 500)
     private String subjectsCsv;
+
+    @ManyToMany(fetch = FetchType.EAGER)
+    @JoinTable(name = "exam_definition_subjects",
+            joinColumns = @JoinColumn(name = "exam_definition_id"),
+            inverseJoinColumns = @JoinColumn(name = "subject_id"))
+    @OrderBy("name ASC")
+    @Builder.Default
+    private Set<SubjectEntity> linkedSubjects = new LinkedHashSet<>();
 
     @Column(name = "is_active", nullable = false)
     @Builder.Default

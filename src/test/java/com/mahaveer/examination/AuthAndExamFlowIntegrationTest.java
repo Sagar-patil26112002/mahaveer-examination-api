@@ -10,6 +10,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -92,6 +93,17 @@ class AuthAndExamFlowIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
 
+        var subjectResponse = mockMvc.perform(post("/api/v1/subjects")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Algorithms\"}"))
+                .andExpect(status().isCreated()).andReturn();
+        long subjectId = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(subjectResponse.getResponse().getContentAsString()).path("id").asLong();
+        mockMvc.perform(post("/api/v1/subjects")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"algorithms\"}"))
+                .andExpect(status().isConflict());
+
         // Create custom exam track (any exam creation flow)
         String examPayload = """
                 {
@@ -102,19 +114,24 @@ class AuthAndExamFlowIntegrationTest {
                   "defaultCorrectMarks": 2,
                   "defaultIncorrectMarks": -0.66,
                   "defaultDurationMinutes": 180,
-                  "subjects": ["Algorithms", "Operating Systems", "DBMS"]
+                  "subjectIds": [%d]
                 }
-                """;
+                """.formatted(subjectId);
 
         mockMvc.perform(post("/api/v1/exams")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(examPayload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.code").value("GATE_CS"));
+                .andExpect(jsonPath("$.code").value("GATE_CS"))
+                .andExpect(jsonPath("$.linkedSubjects[0].id").value(subjectId));
+        mockMvc.perform(patch("/api/v1/subjects/" + subjectId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Data Structures\",\"active\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
 
         mockMvc.perform(get("/api/v1/exams"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[?(@.code=='GATE_CS')]").exists());
+                .andExpect(jsonPath("$[?(@.code=='GATE_CS')].linkedSubjects[0].name").value("Data Structures"));
     }
 }
