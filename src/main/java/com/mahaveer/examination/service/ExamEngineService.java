@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -292,6 +293,10 @@ public class ExamEngineService {
         if ((req.opensAt() == null) != (req.closesAt() == null)
                 || (req.opensAt() != null && !req.opensAt().isBefore(req.closesAt()))) {
             throw new IllegalArgumentException("Enter a valid exam start and closing time");
+        }
+        if (req.opensAt() != null && Duration.between(req.opensAt(), req.closesAt())
+                .compareTo(Duration.ofMinutes(req.durationMinutes())) < 0) {
+            throw new IllegalArgumentException("Exam schedule window must be at least as long as the exam duration");
         }
         boolean strictMode = Boolean.TRUE.equals(req.strictMode());
         Instant solutionsAt = req.releaseSolutionsAt() == null ? req.closesAt() : req.releaseSolutionsAt();
