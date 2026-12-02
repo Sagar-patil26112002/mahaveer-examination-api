@@ -294,9 +294,6 @@ public class ExamEngineService {
             throw new IllegalArgumentException("Enter a valid exam start and closing time");
         }
         boolean strictMode = Boolean.TRUE.equals(req.strictMode());
-        if (strictMode && req.closesAt() == null) {
-            throw new IllegalArgumentException("Strict Mode requires an exam opening and closing time");
-        }
         Instant solutionsAt = req.releaseSolutionsAt() == null ? req.closesAt() : req.releaseSolutionsAt();
         if (req.closesAt() != null && solutionsAt.isBefore(req.closesAt())) {
             throw new IllegalArgumentException("Solutions cannot be released before the exam closes");
