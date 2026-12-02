@@ -1,5 +1,7 @@
 package com.mahaveer.examination.service;
 
+import com.mahaveer.examination.exception.ExamStartConflict;
+
 import com.mahaveer.examination.entity.*;
 import com.mahaveer.examination.repository.*;
 import com.mahaveer.examination.security.AuthPrincipal;
@@ -59,6 +61,10 @@ public class ExamEngineService {
 
     public List<Map<String, Object>> listTests(AuthPrincipal principal) {
         RoleType role = principal.role();
+        boolean student = role == RoleType.INSTITUTE_STUDENT || role == RoleType.EXTERNAL_STUDENT;
+        var attemptsByTest = student ? attemptRepository.findByUserIdOrderByStartedAtDesc(principal.userId()).stream()
+                .collect(Collectors.groupingBy(TestAttemptEntity::getTestId)) : Map.<Long, List<TestAttemptEntity>>of();
+        Instant now = Instant.now();
         List<InstituteEnrollmentEntity> enrollments = role == RoleType.INSTITUTE_STUDENT
                 ? activeEnrollments(principal.userId()) : List.of();
         Set<Long> staffInstitutes = staffInstituteIds(principal);
@@ -85,6 +91,12 @@ public class ExamEngineService {
             row.put("accessScope", t.getAccessScope());
             row.put("priceInr", t.getPriceInr());
             row.put("attemptLimit", t.getAttemptLimit());
+            if (student) {
+                var attempts = attemptsByTest.getOrDefault(t.getId(), List.of());
+                row.put("attemptsUsed", attempts.size());
+                row.put("canResume", attempts.stream().anyMatch(attempt ->
+                        "IN_PROGRESS".equals(attempt.getStatus()) && now.isBefore(attempt.getExpiresAt())));
+            }
             List<Long> assignedBatchIds = assignments.stream()
                     .map(ExamAssignmentEntity::getBatchId)
                     .filter(Objects::nonNull)
@@ -368,14 +380,15 @@ public class ExamEngineService {
 
         Instant now = Instant.now();
         if (test.getOpensAt() != null && now.isBefore(test.getOpensAt())) {
-            throw new IllegalStateException("The exam has not opened yet");
+            throw new ExamStartConflict(ExamStartConflict.Reason.NOT_OPEN, "The exam has not opened yet");
         }
         if (test.getClosesAt() != null && !now.isBefore(test.getClosesAt())) {
-            throw new IllegalStateException("The exam window is closed");
+            throw new ExamStartConflict(ExamStartConflict.Reason.CLOSED, "The exam window is closed");
         }
 
         if (test.isStrictMode() && !fullscreen) {
-            throw new IllegalStateException("Enter fullscreen before starting or resuming this exam");
+            throw new ExamStartConflict(ExamStartConflict.Reason.FULLSCREEN_REQUIRED,
+                    "Enter fullscreen before starting or resuming this exam");
         }
 
         var existingAttempt = attemptRepository.findFirstByUserIdAndTestIdAndStatusAndExpiresAtAfterOrderByIdDesc(
@@ -384,7 +397,7 @@ public class ExamEngineService {
             TestAttemptEntity attempt = attemptRepository.findForUpdateById(existingAttempt.get().getId()).orElseThrow();
             if ("IN_PROGRESS".equals(attempt.getStatus()) && Instant.now().isBefore(attempt.getExpiresAt())) {
                 if (attempt.getEditorId() != null && !editor.equals(attempt.getEditorId()) && !takeover) {
-                    throw new IllegalStateException("Exam is open in another session");
+                    throw new ExamStartConflict(ExamStartConflict.Reason.ANOTHER_SESSION, "Exam is open in another session");
                 }
                 attempt.setEditorId(editor);
                 return attemptResponse(test, attempt);

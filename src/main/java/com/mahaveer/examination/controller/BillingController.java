@@ -113,6 +113,14 @@ public class BillingController {
         return service.verifyExternalGatewayPayment(request, principal);
     }
 
+    @PostMapping("/external/tests/{testId}/checkout")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('EXTERNAL_STUDENT')")
+    public Map<String, Object> initiateExamCheckout(@PathVariable Long testId,
+                                                      @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.initiateExamCheckout(testId, principal);
+    }
+
     @PostMapping("/webhooks/razorpay")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void handleSignedWebhook(

@@ -1,5 +1,6 @@
 package com.mahaveer.examination;
 
+import com.mahaveer.examination.entity.ExternalOrderEntity;
 import com.mahaveer.examination.entity.PaymentGatewayConfigEntity;
 import com.mahaveer.examination.repository.ExternalOrderRepository;
 import com.mahaveer.examination.repository.InstituteInvoiceRepository;
@@ -396,7 +397,7 @@ class Phase3To8IntegrationTest {
         String startRoute = "/api/v1/exams/tests/" + paidTestId + "/start";
         mockMvc.perform(post(startRoute).header("X-Exam-Editor", "22222222-2222-4222-8222-222222222222")
                         .header("Authorization", "Bearer " + extToken))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ANOTHER_SESSION"));
         mockMvc.perform(post(startRoute).param("takeover", "true").header("X-Exam-Editor", "22222222-2222-4222-8222-222222222222")
                         .header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.attemptId").value(Long.parseLong(attemptId)));
@@ -517,7 +518,7 @@ class Phase3To8IntegrationTest {
         long strictTestId = json.readTree(strictTest.getResponse().getContentAsString()).path("id").asLong();
         String strictStart = "/api/v1/exams/tests/" + strictTestId + "/start";
         mockMvc.perform(post(strictStart).header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FULLSCREEN_REQUIRED"));
         var strictAttempt = mockMvc.perform(post(strictStart).param("fullscreen", "true")
                         .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + extToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.strictMode").value(true))
@@ -572,6 +573,39 @@ class Phase3To8IntegrationTest {
         Assertions.assertEquals(6, strictReview.path("activity").size());
         Assertions.assertEquals("SUBMITTED", strictReview.path("status").asText());
         Assertions.assertEquals(4, strictReview.path("score").asInt());
+
+        String singleEmail = "single-exam-student@example.test";
+        String singleToken = registerExternalStudent("Single exam student", singleEmail);
+        Long singleUserId = jdbc.queryForObject("select id from users where email = ?", Long.class, singleEmail);
+        long singleTestId = Long.parseLong(paidTestId);
+        var singleOrder = orderRepository.save(ExternalOrderEntity.builder()
+                .orderNumber("ORD-EXT-INDIVIDUAL-TEST").userId(singleUserId).testId(singleTestId)
+                .amountInr(order.getAmountInr()).gatewayOrderId("order_SingleExam")
+                .checkoutKeyId(gateway.getKeyId()).build());
+        jdbc.update("update external_orders set amount_inr = (select price_inr from tests where id = ?) where id = ?",
+                singleTestId, singleOrder.getId());
+        String singleCheckout = "/api/v1/billing/external/tests/" + singleTestId + "/checkout";
+        mockMvc.perform(post(singleCheckout).header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.amountPaise").value(14900))
+                .andExpect(jsonPath("$.gatewayOrderId").value("order_SingleExam"));
+        String singleCapture = event.replace("IntegrationTest", "SingleExam").formatted(14900);
+        mockMvc.perform(post("/api/v1/billing/webhooks/razorpay").contentType(MediaType.APPLICATION_JSON)
+                        .content(singleCapture).header("X-Razorpay-Signature", sign(singleCapture, webhookSecret)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/billing/external/entitlements/me").header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].testId").value(singleTestId))
+                .andExpect(jsonPath("$[0].examCode").doesNotExist());
+        mockMvc.perform(post(singleCheckout).header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(startRoute).header("X-Exam-Editor", editor).header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isOk());
+        var singleCatalog = mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isOk()).andReturn();
+        var purchasedExam = json.readTree(singleCatalog.getResponse().getContentAsString()).valueStream()
+                .filter(test -> test.path("id").asLong() == singleTestId).findFirst().orElseThrow();
+        Assertions.assertTrue(purchasedExam.path("canResume").asBoolean());
+        Assertions.assertEquals(1, purchasedExam.path("attemptsUsed").asInt());
 
         // 12. BILL-01: Institute per-student invoice snapshot (2 active students * 300 = 600)
         MvcResult invoiceResult = mockMvc.perform(post("/api/v1/billing/institutes/" + instAId + "/invoices/generate")

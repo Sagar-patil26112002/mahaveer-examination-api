@@ -26,8 +26,14 @@ public class ExternalOrderEntity {
     @Column(name = "user_id", nullable = false)
     private Long userId;
 
-    @Column(name = "product_id", nullable = false)
+    @Column(name = "product_id")
     private Long productId;
+
+    @Column(name = "test_id")
+    private Long testId;
+
+    @Column(name = "checkout_key_id", length = 120)
+    private String checkoutKeyId;
 
     @Column(name = "amount_inr", nullable = false, precision = 12, scale = 2)
     private BigDecimal amountInr;

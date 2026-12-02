@@ -25,6 +25,12 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", ex.getMessage(), "timestamp", Instant.now().toString()));
     }
 
+    @ExceptionHandler(ExamStartConflict.class)
+    public ResponseEntity<Map<String, Object>> handleExamStartConflict(ExamStartConflict ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", ex.getMessage(), "code", ex.reason().name(), "timestamp", Instant.now().toString()));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
         String msg = ex.getBindingResult().getFieldErrors().stream()

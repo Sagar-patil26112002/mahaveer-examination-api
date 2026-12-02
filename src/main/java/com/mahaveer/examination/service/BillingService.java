@@ -44,6 +44,9 @@ public class BillingService {
     private final InstituteOperationsService instituteOperationsService;
     private final ExamDefinitionRepository examDefinitionRepository;
     private final ExternalProductPlanRepository productRepository;
+    private final TestRepository testRepository;
+    private final TestAttemptRepository attemptRepository;
+    private final UserRepository userRepository;
     private final ExternalOrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
     private final ExamEntitlementRepository entitlementRepository;
@@ -135,23 +138,27 @@ public class BillingService {
             order.setStatus("PAID");
             orderRepository.save(order);
 
-            ExternalProductPlanEntity product = productRepository.findById(order.getProductId()).orElseThrow();
-            entitlementRepository.save(ExamEntitlementEntity.builder()
+            var entitlement = ExamEntitlementEntity.builder()
                     .userId(order.getUserId())
                     .sourceType("EXTERNAL_ORDER")
                     .sourceId(order.getId())
-                    .examCode(product.getExamCode())
-                    .attemptLimit(5)
-                    .status("ACTIVE")
-                    .validUntil(Instant.now().plus(product.getValidityDays(), ChronoUnit.DAYS))
-                    .build());
+                    .status("ACTIVE");
+            if (order.getTestId() != null) {
+                var test = testRepository.findById(order.getTestId()).orElseThrow();
+                entitlement.testId(test.getId()).attemptLimit(test.getAttemptLimit()).validUntil(test.getClosesAt());
+            } else {
+                var product = productRepository.findById(order.getProductId()).orElseThrow();
+                entitlement.examCode(product.getExamCode()).attemptLimit(5)
+                        .validUntil(Instant.now().plus(product.getValidityDays(), ChronoUnit.DAYS));
+            }
+            entitlementRepository.save(entitlement.build());
 
             auditLogRepository.save(AuditLogEntity.builder()
                     .actorUserId(order.getUserId())
                     .actorRole("SYSTEM")
                     .actionType("EXTERNAL_ENTITLEMENT_ACTIVATED")
                     .scope("External")
-                    .detail("Order " + order.getOrderNumber() + " verified; activated " + product.getExamCode())
+                    .detail("Order " + order.getOrderNumber() + " verified; access activated")
                     .build());
         } else {
             order.setStatus("FAILED");
@@ -265,17 +272,57 @@ public class BillingService {
     public Map<String, Object> initiateExternalCheckout(CreateExternalOrderRequest req, AuthPrincipal principal) {
         PaymentGatewayConfigEntity cfg = getGatewayConfig();
         requireRazorpay(cfg);
-        ExternalOrderEntity order = createExternalOrder(req, principal);
-        long amountPaise = order.getAmountInr().multiply(BigDecimal.valueOf(100)).longValue();
-        String gatewayOrderId = createRazorpayOrder(cfg, amountPaise, order.getOrderNumber());
-        order.setGatewayOrderId(gatewayOrderId);
+        return createCheckout(cfg, createExternalOrder(req, principal));
+    }
+
+    @Transactional
+    public Map<String, Object> initiateExamCheckout(Long testId, AuthPrincipal principal) {
+        userRepository.findForUpdateById(principal.userId())
+                .orElseThrow(() -> new AccessDeniedException("Student account is unavailable"));
+        var test = testRepository.findById(testId)
+                .orElseThrow(() -> new IllegalArgumentException("Exam not found"));
+        if (test.getOwnerInstituteId() != null
+                || !List.of("EXTERNAL_PAID", "SHARED_PLATFORM").contains(test.getAccessScope())
+                || test.getPriceInr() == null || test.getPriceInr().signum() <= 0) {
+            throw new IllegalArgumentException("This exam is unavailable for individual purchase");
+        }
+        Instant now = Instant.now();
+        if (test.getClosesAt() != null && !now.isBefore(test.getClosesAt())) {
+            throw new IllegalStateException("This exam has closed and can no longer be purchased");
+        }
+        if (attemptRepository.countByUserIdAndTestId(principal.userId(), testId) >= test.getAttemptLimit()
+                || listMyEntitlements(principal.userId()).stream().anyMatch(entitlement ->
+                    testId.equals(entitlement.getTestId())
+                        || (entitlement.getTestId() == null && test.getExamCode().equals(entitlement.getExamCode())))) {
+            throw new IllegalStateException("You already have access to this exam or have used all attempts");
+        }
+        PaymentGatewayConfigEntity cfg = getGatewayConfig();
+        requireRazorpay(cfg);
+        ExternalOrderEntity order = orderRepository
+                .findFirstByUserIdAndTestIdAndStatusAndCheckoutKeyIdAndAmountInrOrderByIdDesc(
+                        principal.userId(), testId, "PENDING", cfg.getKeyId(), test.getPriceInr())
+                .orElseGet(() -> orderRepository.save(ExternalOrderEntity.builder()
+                .orderNumber("ORD-EXT-" + UUID.randomUUID().toString().replace("-", ""))
+                .userId(principal.userId())
+                .testId(testId)
+                .checkoutKeyId(cfg.getKeyId())
+                .amountInr(test.getPriceInr())
+                .build()));
+        return createCheckout(cfg, order);
+    }
+
+    private Map<String, Object> createCheckout(PaymentGatewayConfigEntity cfg, ExternalOrderEntity order) {
+        long amountPaise = order.getAmountInr().movePointRight(2).longValueExact();
+        if (order.getGatewayOrderId() == null) {
+            order.setGatewayOrderId(createRazorpayOrder(cfg, amountPaise, order.getOrderNumber()));
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("orderNumber", order.getOrderNumber());
         out.put("amountInr", order.getAmountInr());
         out.put("amountPaise", amountPaise);
         out.put("currency", "INR");
-        out.put("gatewayOrderId", gatewayOrderId);
+        out.put("gatewayOrderId", order.getGatewayOrderId());
         out.put("provider", cfg.getProvider());
         out.put("mode", cfg.getMode());
         out.put("keyId", cfg.getKeyId() != null ? cfg.getKeyId() : "");
