@@ -429,6 +429,10 @@ class Phase3To8IntegrationTest {
                 .andReturn();
         long expiredId = JsonMapper.builder().build()
                 .readTree(expiring.getResponse().getContentAsString()).path("attemptId").asLong();
+        String expiredStatusRoute = "/api/v1/exams/attempts/" + expiredId + "/status";
+        mockMvc.perform(get(expiredStatusRoute).header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.resultsAvailable").value(false));
         mockMvc.perform(put("/api/v1/exams/attempts/" + expiredId + "/draft").header("X-Exam-Editor", "11111111-1111-4111-8111-111111111111")
                         .header("Authorization", "Bearer " + extToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -448,6 +452,9 @@ class Phase3To8IntegrationTest {
         examEngine.finalizeExpiredAttempt(expiredId);
         Assertions.assertEquals(1, jdbc.queryForObject(
                 "select correct_count from test_attempts where id = ? and status = 'SUBMITTED'", Integer.class, expiredId));
+        mockMvc.perform(get(expiredStatusRoute).header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.submittedAt").exists()).andExpect(jsonPath("$.resultsAvailable").value(true));
 
         var workers = Executors.newFixedThreadPool(2);
         try {
@@ -509,8 +516,9 @@ class Phase3To8IntegrationTest {
                         .content("""
                                 {"title":"Strict Review Test","examCode":"NEET","category":"Mock","durationMinutes":30,
                                 "accessScope":"FREE_DEMO","questionIds":[%s],"strictMode":true,"attemptLimit":2,
-                                "opensAt":"%s","closesAt":"%s"}
-                                """.formatted(qId, Instant.now().minusSeconds(60), Instant.now().plusSeconds(1800))))
+                                "opensAt":"%s","closesAt":"%s","releaseScoresAt":"%s"}
+                                """.formatted(qId, Instant.now().minusSeconds(60), Instant.now().plusSeconds(1800),
+                                        Instant.now().plusSeconds(3600))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.shuffleQuestions").value(true))
                 .andExpect(jsonPath("$.shuffleChoices").value(true))
@@ -573,9 +581,16 @@ class Phase3To8IntegrationTest {
         Assertions.assertEquals(6, strictReview.path("activity").size());
         Assertions.assertEquals("SUBMITTED", strictReview.path("status").asText());
         Assertions.assertEquals(4, strictReview.path("score").asInt());
+        mockMvc.perform(get(strictRoute + "/status").header("Authorization", "Bearer " + extToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.endedByViolationLimit").value(true))
+                .andExpect(jsonPath("$.releaseScoresAt").exists()).andExpect(jsonPath("$.resultsAvailable").value(false))
+                .andExpect(jsonPath("$.score").doesNotExist());
 
         String singleEmail = "single-exam-student@example.test";
         String singleToken = registerExternalStudent("Single exam student", singleEmail);
+        mockMvc.perform(get(expiredStatusRoute).header("Authorization", "Bearer " + singleToken))
+                .andExpect(status().isForbidden());
         Long singleUserId = jdbc.queryForObject("select id from users where email = ?", Long.class, singleEmail);
         long singleTestId = Long.parseLong(paidTestId);
         var singleOrder = orderRepository.save(ExternalOrderEntity.builder()

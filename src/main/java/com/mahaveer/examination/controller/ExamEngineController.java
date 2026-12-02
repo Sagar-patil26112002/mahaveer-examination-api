@@ -44,6 +44,13 @@ public class ExamEngineController {
         return service.listMyAttempts(principal.userId());
     }
 
+    @GetMapping("/exams/attempts/{attemptId}/status")
+    @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
+    public AttemptStatusResponse attemptStatus(@PathVariable Long attemptId,
+                                               @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.attemptStatus(attemptId, principal.userId());
+    }
+
     @PostMapping("/tests")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")

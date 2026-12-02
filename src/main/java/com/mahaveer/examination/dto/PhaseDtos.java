@@ -150,6 +150,9 @@ public class PhaseDtos {
             Map<String, String> options
     ) {}
 
+    public record AttemptStatusResponse(String status, Instant submittedAt, Instant releaseScoresAt,
+                                        boolean resultsAvailable, boolean endedByViolationLimit) {}
+
     public record StaffAttemptRow(Long id, String student, String test, Long batchId, String batch, String status,
                                   Instant startedAt, Instant submittedAt,
                                   Instant lastSavedAt, BigDecimal score, BigDecimal maxScore,

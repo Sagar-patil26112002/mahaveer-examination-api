@@ -216,6 +216,17 @@ public class ExamEngineService {
         return new StaffAttemptReport(rows, topics, attempts.size() > limit);
     }
 
+    @Transactional(readOnly = true)
+    public AttemptStatusResponse attemptStatus(Long attemptId, Long userId) {
+        var attempt = attemptRepository.findByIdAndUserId(attemptId, userId)
+                .orElseThrow(() -> new AccessDeniedException("Attempt is unavailable"));
+        var test = testRepository.findById(attempt.getTestId()).orElseThrow();
+        boolean submitted = "SUBMITTED".equals(attempt.getStatus());
+        return new AttemptStatusResponse(attempt.getStatus(), attempt.getSubmittedAt(), test.getReleaseScoresAt(),
+                submitted && released(test.getReleaseScoresAt()),
+                attempt.getStrictViolations() >= STRICT_VIOLATION_LIMIT);
+    }
+
     public List<Map<String, Object>> listMyAttempts(Long userId) {
         List<TestAttemptEntity> attempts = attemptRepository.findByUserIdOrderByStartedAtDesc(userId);
         List<Map<String, Object>> out = new ArrayList<>();

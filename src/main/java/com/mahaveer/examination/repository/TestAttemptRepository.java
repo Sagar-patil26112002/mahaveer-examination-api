@@ -13,6 +13,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface TestAttemptRepository extends JpaRepository<TestAttemptEntity, Long> {
+    Optional<TestAttemptEntity> findByIdAndUserId(Long id, Long userId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TestAttemptEntity> findForUpdateById(Long id);
     Optional<TestAttemptEntity> findFirstByUserIdAndTestIdAndStatusAndExpiresAtAfterOrderByIdDesc(
