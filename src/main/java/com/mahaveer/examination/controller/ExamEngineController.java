@@ -31,8 +31,9 @@ public class ExamEngineController {
 
     @GetMapping("/exams/attempt-review")
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
-    public StaffAttemptReport reviewAttempts(@AuthenticationPrincipal AuthPrincipal principal) {
-        return service.reviewAttempts(principal);
+    public StaffAttemptReport reviewAttempts(@AuthenticationPrincipal AuthPrincipal principal,
+                                             @RequestParam(required = false) Long instituteId) {
+        return service.reviewAttempts(principal, instituteId);
     }
 
     @GetMapping("/exams/attempts/me")

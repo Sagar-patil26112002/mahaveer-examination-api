@@ -26,6 +26,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.security.MessageDigest;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -69,6 +71,29 @@ public class BillingService {
 
     public List<ExternalOrderEntity> listAllExternalOrders() {
         return orderRepository.findAll();
+    }
+
+    @Transactional(readOnly = true)
+    public List<MonthlyRevenue> monthlyRevenue() {
+        ZoneId billingZone = ZoneId.of("Asia/Kolkata");
+        YearMonth current = YearMonth.now(billingZone);
+        YearMonth first = current.minusMonths(5);
+        var totals = new LinkedHashMap<YearMonth, BigDecimal[]>();
+        for (YearMonth month = first; !month.isAfter(current); month = month.plusMonths(1)) {
+            totals.put(month, new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+        }
+        var payments = paymentRepository.findRevenueAmounts(first.atDay(1).atStartOfDay(billingZone).toInstant(),
+                current.plusMonths(1).atDay(1).atStartOfDay(billingZone).toInstant());
+        if (payments.isEmpty()) return List.of();
+        for (var payment : payments) {
+            var month = YearMonth.from(payment.getCreatedAt().atZone(billingZone));
+            int type = "INSTITUTE".equals(payment.getPayerType()) ? 0 : 1;
+            var amounts = totals.get(month);
+            amounts[type] = amounts[type].add(payment.getAmountInr());
+        }
+        return totals.entrySet().stream()
+                .map(entry -> new MonthlyRevenue(entry.getKey().toString(), entry.getValue()[0], entry.getValue()[1]))
+                .toList();
     }
 
     public List<ExternalProductPlanEntity> listExternalProducts() {

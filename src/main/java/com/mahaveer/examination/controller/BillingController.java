@@ -75,6 +75,12 @@ public class BillingController {
         return service.listAllExternalOrders();
     }
 
+    @GetMapping("/admin/monthly-revenue")
+    @PreAuthorize("hasRole('PLATFORM_ADMIN')")
+    public List<MonthlyRevenue> monthlyRevenue() {
+        return service.monthlyRevenue();
+    }
+
     @GetMapping("/gateway/public-config")
     @PreAuthorize("isAuthenticated()")
     public Map<String, Object> publicGatewayConfig() {

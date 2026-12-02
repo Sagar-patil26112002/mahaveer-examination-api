@@ -166,14 +166,16 @@ public class ExamEngineService {
     }
 
     @Transactional(readOnly = true)
-    public StaffAttemptReport reviewAttempts(AuthPrincipal principal) {
+    public StaffAttemptReport reviewAttempts(AuthPrincipal principal, Long instituteId) {
         int limit = 100;
         var page = PageRequest.of(0, limit + 1);
         List<TestAttemptEntity> attempts;
-        if (principal.role() == RoleType.PLATFORM_ADMIN) {
+        if (principal.role() == RoleType.PLATFORM_ADMIN && instituteId == null) {
             attempts = attemptRepository.findAllByOrderByStartedAtDesc(page);
         } else {
-            Set<Long> institutes = staffInstituteIds(principal);
+            Set<Long> institutes = principal.role() == RoleType.PLATFORM_ADMIN
+                    ? Set.of(instituteId) : staffInstituteIds(principal);
+            if (instituteId != null) institutes = institutes.contains(instituteId) ? Set.of(instituteId) : Set.of();
             if (institutes.isEmpty()) return new StaffAttemptReport(List.of(), List.of(), false);
             boolean teacher = principal.role() == RoleType.INSTITUTE_TEACHER;
             List<Long> batches = teacher ? institutes.stream()
@@ -188,13 +190,15 @@ public class ExamEngineService {
         for (TestAttemptEntity attempt : attempts.stream().limit(limit).toList()) {
             TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
             String name = userRepository.findById(attempt.getUserId()).map(UserEntity::getFullName).orElse("Student");
-            String batch = attempt.getAssignmentId() == null ? null : assignmentRepository.findById(attempt.getAssignmentId())
-                    .map(ExamAssignmentEntity::getBatchId).flatMap(batchRepository::findById).map(BatchEntity::getName).orElse(null);
+            Long batchId = attempt.getAssignmentId() == null ? null : assignmentRepository.findById(attempt.getAssignmentId())
+                    .map(ExamAssignmentEntity::getBatchId).orElse(null);
+            String batch = batchId == null ? null : batchRepository.findById(batchId).map(BatchEntity::getName).orElse(null);
             boolean submitted = "SUBMITTED".equals(attempt.getStatus());
             String status = submitted ? "SUBMITTED" : Instant.now().isBefore(attempt.getExpiresAt()) ? "IN_PROGRESS" : "EXPIRED";
-            rows.add(new StaffAttemptRow(attempt.getId(), name, test.getTitle(), batch, status, attempt.getStartedAt(),
+            rows.add(new StaffAttemptRow(attempt.getId(), name, test.getTitle(), batchId, batch, status, attempt.getStartedAt(),
                     attempt.getSubmittedAt(), attempt.getDraftSavedAt(), submitted ? attempt.getScore() : null,
-                    submitted ? attempt.getMaxScore() : null, attempt.getStrictViolations(),
+                    submitted ? attempt.getMaxScore() : null, submitted ? attempt.getCorrectCount() : null,
+                    submitted ? attempt.getIncorrectCount() : null, attempt.getStrictViolations(),
                     attempt.getStrictViolations() >= STRICT_VIOLATION_LIMIT, recentActivity(attempt.getId())));
             if (submitted) {
                 for (StudentAnswerEntity answer : answerRepository.findByAttemptId(attempt.getId())) {

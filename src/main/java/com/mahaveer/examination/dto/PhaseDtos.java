@@ -150,9 +150,10 @@ public class PhaseDtos {
             Map<String, String> options
     ) {}
 
-    public record StaffAttemptRow(Long id, String student, String test, String batch, String status,
+    public record StaffAttemptRow(Long id, String student, String test, Long batchId, String batch, String status,
                                   Instant startedAt, Instant submittedAt,
                                   Instant lastSavedAt, BigDecimal score, BigDecimal maxScore,
+                                  Integer correctCount, Integer incorrectCount,
                                   int strictViolations, boolean endedByViolationLimit,
                                   List<ExamActivity> activity) {}
 
@@ -164,6 +165,8 @@ public class PhaseDtos {
     public record TopicAccuracy(String subject, String topic, int correct, int answered) {}
 
     public record StaffAttemptReport(List<StaffAttemptRow> attempts, List<TopicAccuracy> topics, boolean limited) {}
+
+    public record MonthlyRevenue(String month, BigDecimal instituteInr, BigDecimal externalInr) {}
 
     public record SubmitAnswerItem(
             @NotNull Long questionId,

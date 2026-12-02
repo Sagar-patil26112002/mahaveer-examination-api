@@ -645,6 +645,37 @@ class Phase3To8IntegrationTest {
         mockMvc.perform(get("/api/v1/billing/institutes/" + instAId + "/invoices")
                         .header("Authorization", "Bearer " + instBToken))
                 .andExpect(status().isForbidden());
+        String batchStudentToken = login("amit.j@student.in", "Pass@123");
+        var batchStart = mockMvc.perform(post("/api/v1/exams/tests/" + instTestId + "/start")
+                        .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + batchStudentToken))
+                .andExpect(status().isOk()).andReturn();
+        long batchAttemptId = json.readTree(batchStart.getResponse().getContentAsString()).path("attemptId").asLong();
+        mockMvc.perform(post("/api/v1/exams/attempts/" + batchAttemptId + "/submit").header("X-Exam-Editor", editor)
+                        .header("Authorization", "Bearer " + batchStudentToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"answers":[{"questionId":%s,"selectedOption":"B"}]}
+                                """.formatted(qId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.correctCount").value(1));
+        mockMvc.perform(get("/api/v1/exams/attempt-review").param("instituteId", instAId)
+                        .header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attempts[0].id").value(batchAttemptId))
+                .andExpect(jsonPath("$.attempts[0].batchId").value(Long.parseLong(batchId)))
+                .andExpect(jsonPath("$.attempts[0].correctCount").value(1))
+                .andExpect(jsonPath("$.topics[0].answered").value(1));
+        mockMvc.perform(get("/api/v1/exams/attempt-review").param("instituteId", instAId)
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.topics.length()").value(0));
+
+        String revenueUrl = "/api/v1/billing/admin/monthly-revenue";
+        mockMvc.perform(get(revenueUrl).header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isForbidden());
+        var revenue = mockMvc.perform(get(revenueUrl).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(6)).andReturn();
+        var months = json.readTree(revenue.getResponse().getContentAsString());
+        Assertions.assertEquals(600.0, months.valueStream().mapToDouble(month -> month.path("instituteInr").asDouble()).sum());
+        Assertions.assertEquals(order.getAmountInr().doubleValue() + 149.0,
+                months.valueStream().mapToDouble(month -> month.path("externalInr").asDouble()).sum());
         gatewayConfigRepository.delete(gateway);
     }
 
