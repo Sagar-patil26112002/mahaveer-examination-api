@@ -34,10 +34,12 @@ public class QuestionBankService {
         return questionRepository.findAll();
     }
 
-    public List<Map<String, Object>> listQuestionsFull(String qaStatus, boolean practiceOnly) {
+    public List<Map<String, Object>> listQuestionsFull(String qaStatus, boolean practiceOnly, boolean includeUnpublished) {
         List<QuestionEntity> list = practiceOnly
                 ? questionRepository.findByQaStatusAndPracticeOnlyTrueOrderByIdDesc("PUBLISHED")
-                : listQuestions(qaStatus);
+                : includeUnpublished
+                    ? listQuestions(qaStatus)
+                    : questionRepository.findByQaStatusOrderByIdDesc("PUBLISHED");
         List<Map<String, Object>> out = new ArrayList<>();
         for (QuestionEntity q : list) {
             String subjectName = subjectRepository.findById(q.getSubjectId()).map(SubjectEntity::getName).orElse("General");

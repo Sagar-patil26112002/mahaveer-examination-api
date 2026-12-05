@@ -2,6 +2,7 @@ package com.mahaveer.examination.controller;
 
 import com.mahaveer.examination.entity.QuestionEntity;
 import com.mahaveer.examination.security.AuthPrincipal;
+import com.mahaveer.examination.entity.RoleType;
 import com.mahaveer.examination.service.QuestionBankService;
 import com.mahaveer.examination.dto.PhaseDtos.*;
 import jakarta.validation.Valid;
@@ -23,14 +24,19 @@ public class QuestionBankController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
-    public List<Map<String, Object>> listQuestions(@RequestParam(required = false) String qaStatus) {
-        return service.listQuestionsFull(qaStatus, false);
+    public List<Map<String, Object>> listQuestions(
+            @RequestParam(required = false) String qaStatus,
+            @AuthenticationPrincipal AuthPrincipal principal
+    ) {
+        // Drafts include answer keys and explanations. Keep the editorial queue platform-admin-only.
+        boolean includeUnpublished = principal != null && principal.role() == RoleType.PLATFORM_ADMIN;
+        return service.listQuestionsFull(qaStatus, false, includeUnpublished);
     }
 
     @GetMapping("/practice")
     @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
     public List<Map<String, Object>> listPracticeQuestions() {
-        return service.listQuestionsFull(null, true);
+        return service.listQuestionsFull(null, true, false);
     }
 
     @GetMapping("/bookmarks")

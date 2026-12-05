@@ -351,12 +351,28 @@ class Phase3To8IntegrationTest {
                 }
                 """;
         MvcResult qRes = mockMvc.perform(post("/api/v1/questions")
-                        .header("Authorization", "Bearer " + adminToken)
+                        .header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(qPayload))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.qaStatus").value("DRAFT"))
                 .andReturn();
         String qId = qRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+
+        String questionById = "$[?(@.id == " + qId + ")]";
+        mockMvc.perform(get("/api/v1/questions").param("qaStatus", "DRAFT")
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(questionById).isEmpty());
+        mockMvc.perform(get("/api/v1/questions").param("qaStatus", "DRAFT")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(questionById).isNotEmpty());
+        mockMvc.perform(patch("/api/v1/questions/" + qId + "/status")
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"qaStatus\":\"PUBLISHED\"}"))
+                .andExpect(status().isForbidden());
 
         mockMvc.perform(patch("/api/v1/questions/" + qId + "/status")
                         .header("Authorization", "Bearer " + adminToken)
@@ -442,6 +458,10 @@ class Phase3To8IntegrationTest {
         long teacherId = JsonMapper.builder().build()
                 .readTree(facultyResult.getResponse().getContentAsString()).path("userId").asLong();
         String teacherToken = login("assigned.teacher@sankalp.in", "Teacher@2026");
+        mockMvc.perform(get("/api/v1/questions").param("qaStatus", "PUBLISHED")
+                        .header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(questionById).isNotEmpty());
         String batchRoute = "/api/v1/institutes/" + instAId + "/batches";
         mockMvc.perform(get(batchRoute).header("Authorization", "Bearer " + teacherToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
