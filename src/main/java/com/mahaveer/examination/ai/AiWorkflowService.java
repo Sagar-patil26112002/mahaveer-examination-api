@@ -1,0 +1,171 @@
+package com.mahaveer.examination.ai;
+
+import com.mahaveer.examination.dto.AiDtos.ExplainQuestionResponse;
+import com.mahaveer.examination.dto.AiDtos.GenerateQuestionsRequest;
+import com.mahaveer.examination.dto.AiDtos.GeneratedMcqDraft;
+import com.mahaveer.examination.dto.AiDtos.GeneratedQuestionsResponse;
+import com.mahaveer.examination.dto.PhaseDtos.CreateQuestionRequest;
+import com.mahaveer.examination.dto.PhaseDtos.QuestionMappingDto;
+import com.mahaveer.examination.entity.AuditLogEntity;
+import com.mahaveer.examination.entity.QuestionEntity;
+import com.mahaveer.examination.entity.SubjectEntity;
+import com.mahaveer.examination.entity.TestAttemptEntity;
+import com.mahaveer.examination.entity.TestEntity;
+import com.mahaveer.examination.repository.AuditLogRepository;
+import com.mahaveer.examination.repository.QuestionRepository;
+import com.mahaveer.examination.repository.StudentAnswerRepository;
+import com.mahaveer.examination.repository.SubjectRepository;
+import com.mahaveer.examination.repository.TestAttemptRepository;
+import com.mahaveer.examination.repository.TestRepository;
+import com.mahaveer.examination.security.AuthPrincipal;
+import com.mahaveer.examination.service.QuestionBankService;
+import com.mahaveer.examination.service.SubjectCatalogService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Orchestrates AI question drafting and student solution explanations while enforcing platform rules.
+ */
+@Service
+@RequiredArgsConstructor
+public class AiWorkflowService {
+
+    private final AiTextGenerator aiTextGenerator;
+    private final SubjectCatalogService subjectCatalogService;
+    private final QuestionBankService questionBankService;
+    private final QuestionRepository questionRepository;
+    private final SubjectRepository subjectRepository;
+    private final TestAttemptRepository attemptRepository;
+    private final StudentAnswerRepository answerRepository;
+    private final TestRepository testRepository;
+    private final AuditLogRepository auditLogRepository;
+
+    public boolean isConfigured() {
+        return aiTextGenerator.isConfigured();
+    }
+
+    /**
+     * Generates MCQ drafts with AI and persists each one in DRAFT state through {@link QuestionBankService}.
+     */
+    @Transactional
+    public GeneratedQuestionsResponse generateAndSaveDraftQuestions(GenerateQuestionsRequest req, AuthPrincipal principal) {
+        SubjectEntity subject = subjectCatalogService.requireActive(req.subjectId(), null);
+        var batch = aiTextGenerator.generateMcqs(subject.getName(), req);
+
+        String classLevel = req.classLevel() != null && !req.classLevel().isBlank()
+                ? req.classLevel().trim()
+                : "Class 12";
+        String boardName = req.boardName() != null && !req.boardName().isBlank()
+                ? req.boardName().trim()
+                : "CBSE";
+        List<QuestionMappingDto> mappings = req.examCode() != null && !req.examCode().isBlank()
+                ? List.of(new QuestionMappingDto(boardName, classLevel, req.examCode().trim().toUpperCase()))
+                : List.of();
+
+        List<Long> ids = new ArrayList<>();
+        List<String> codes = new ArrayList<>();
+        for (GeneratedMcqDraft draft : batch.questions()) {
+            String code = "MCQ-AI-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+            String correct = normalizeOption(draft.correctOption());
+            CreateQuestionRequest createReq = new CreateQuestionRequest(
+                    code,
+                    null,
+                    subject.getId(),
+                    classLevel,
+                    req.chapter().trim(),
+                    req.topic().trim(),
+                    req.difficulty().trim(),
+                    false,
+                    Boolean.TRUE.equals(req.practiceOnly()),
+                    false,
+                    null,
+                    "AI Generated",
+                    draft.stem().trim(),
+                    Map.of(
+                            "A", safeOption(draft.optionA()),
+                            "B", safeOption(draft.optionB()),
+                            "C", safeOption(draft.optionC()),
+                            "D", safeOption(draft.optionD())
+                    ),
+                    correct,
+                    draft.explanation() != null && !draft.explanation().isBlank()
+                            ? draft.explanation().trim()
+                            : "Review solution steps before publishing.",
+                    mappings
+            );
+            QuestionEntity saved = questionBankService.createQuestion(createReq, principal);
+            ids.add(saved.getId());
+            codes.add(saved.getCode());
+        }
+
+        auditLogRepository.save(AuditLogEntity.builder()
+                .actorUserId(principal != null ? principal.userId() : null)
+                .actorRole(principal != null ? principal.role().name() : "SYSTEM")
+                .actionType("AI_QUESTIONS_GENERATED")
+                .scope("Content QA")
+                .detail("Generated " + ids.size() + " DRAFT MCQs for " + subject.getName() + " / " + req.topic())
+                .build());
+
+        return new GeneratedQuestionsResponse(ids.size(), ids, codes);
+    }
+
+    /**
+     * Explains a question for a student only if it is practice-only or from a released submitted attempt.
+     */
+    @Transactional(readOnly = true)
+    public ExplainQuestionResponse explainQuestionForStudent(Long questionId, String selectedOption, AuthPrincipal principal) {
+        QuestionEntity question = questionRepository.findById(questionId)
+                .orElseThrow(() -> new IllegalArgumentException("Question not found: " + questionId));
+
+        if (!canStudentViewExplanation(question, principal.userId())) {
+            throw new AccessDeniedException("Solutions are not available for this question yet");
+        }
+
+        String subjectName = subjectRepository.findById(question.getSubjectId())
+                .map(SubjectEntity::getName)
+                .orElse("General");
+        String explanation = aiTextGenerator.explainQuestion(question, subjectName, selectedOption);
+        return new ExplainQuestionResponse(questionId, explanation);
+    }
+
+    private boolean canStudentViewExplanation(QuestionEntity question, Long userId) {
+        if (question.isPracticeOnly() && "PUBLISHED".equals(question.getQaStatus())) {
+            return true;
+        }
+        Instant now = Instant.now();
+        List<TestAttemptEntity> attempts = attemptRepository.findByUserIdOrderByStartedAtDesc(userId);
+        for (TestAttemptEntity attempt : attempts) {
+            if (!"SUBMITTED".equals(attempt.getStatus())) {
+                continue;
+            }
+            TestEntity test = testRepository.findById(attempt.getTestId()).orElse(null);
+            if (test != null && test.getReleaseSolutionsAt() != null && now.isBefore(test.getReleaseSolutionsAt())) {
+                continue;
+            }
+            boolean inAttempt = answerRepository.findByAttemptId(attempt.getId()).stream()
+                    .anyMatch(ans -> question.getId().equals(ans.getQuestionId()));
+            if (inAttempt) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeOption(String raw) {
+        if (raw == null) return "A";
+        String upper = raw.trim().toUpperCase();
+        return List.of("A", "B", "C", "D").contains(upper) ? upper : "A";
+    }
+
+    private static String safeOption(String raw) {
+        return raw != null && !raw.isBlank() ? raw.trim() : "Option";
+    }
+}
