@@ -3,12 +3,15 @@ package com.mahaveer.examination.ai;
 import com.mahaveer.examination.dto.AiDtos.AiProgressEvent;
 import com.mahaveer.examination.dto.AiDtos.ExplainQuestionResponse;
 import com.mahaveer.examination.dto.AiDtos.GenerateQuestionsRequest;
+import com.mahaveer.examination.dto.AiDtos.GeneratedMcqBatch;
 import com.mahaveer.examination.dto.AiDtos.GeneratedMcqDraft;
 import com.mahaveer.examination.dto.AiDtos.GeneratedQuestionsResponse;
+import com.mahaveer.examination.dto.AiUsageDtos.Feature;
 import com.mahaveer.examination.dto.PhaseDtos.CreateQuestionRequest;
 import com.mahaveer.examination.dto.PhaseDtos.QuestionMappingDto;
 import com.mahaveer.examination.entity.AuditLogEntity;
 import com.mahaveer.examination.entity.QuestionEntity;
+import com.mahaveer.examination.entity.RoleType;
 import com.mahaveer.examination.entity.SubjectEntity;
 import com.mahaveer.examination.entity.TestAttemptEntity;
 import com.mahaveer.examination.entity.TestEntity;
@@ -19,12 +22,21 @@ import com.mahaveer.examination.repository.SubjectRepository;
 import com.mahaveer.examination.repository.TestAttemptRepository;
 import com.mahaveer.examination.repository.TestRepository;
 import com.mahaveer.examination.security.AuthPrincipal;
+import com.mahaveer.examination.service.AiUsageService;
+import com.mahaveer.examination.service.AiUsageService.ProviderBilling;
+import com.mahaveer.examination.service.InstituteAiPilotService;
+import com.mahaveer.examination.service.InstituteAiPilotService.Route;
 import com.mahaveer.examination.service.QuestionBankService;
 import com.mahaveer.examination.service.SubjectCatalogService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,6 +50,7 @@ import java.util.function.Consumer;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AiWorkflowService {
 
     private final AiTextGenerator aiTextGenerator;
@@ -49,28 +62,38 @@ public class AiWorkflowService {
     private final StudentAnswerRepository answerRepository;
     private final TestRepository testRepository;
     private final AuditLogRepository auditLogRepository;
+    private final AiUsageService aiUsage;
+    private final InstituteAiPilotService institutePilot;
+    private final PlatformTransactionManager transactionManager;
+
+    @Value("${app.ai.student-explanations-enabled:false}")
+    private boolean studentAiEnabled;
 
     public boolean isConfigured() {
         return aiTextGenerator.isConfigured();
     }
 
-    /**
-     * Generates MCQ drafts with AI and persists each one in DRAFT state through {@link QuestionBankService}.
-     */
-    @Transactional
-    public GeneratedQuestionsResponse generateAndSaveDraftQuestions(GenerateQuestionsRequest req, AuthPrincipal principal) {
-        return generateAndSaveDraftQuestions(req, principal, event -> {});
+    public boolean studentExplanationsEnabled() {
+        return studentAiEnabled && isConfigured();
     }
 
     /**
      * Generates MCQ drafts with AI, reporting live progress at each stage.
      */
-    @Transactional
     public GeneratedQuestionsResponse generateAndSaveDraftQuestions(
             GenerateQuestionsRequest req,
             AuthPrincipal principal,
+            Long instituteId,
             Consumer<AiProgressEvent> onProgress
     ) {
+        Route route = null;
+        if (principal.role() == RoleType.PLATFORM_ADMIN) {
+            if (instituteId != null) {
+                throw new AccessDeniedException("Platform AI cannot bill an institute project");
+            }
+        } else {
+            route = institutePilot.requireRoute(instituteId, principal);
+        }
         int requestedCount = req.count() != null ? req.count() : 3;
         onProgress.accept(new AiProgressEvent(
                 "PREPARING",
@@ -89,8 +112,20 @@ public class AiWorkflowService {
                 List.of()
         ));
 
-        var batch = aiTextGenerator.generateMcqs(subject.getName(), req);
+        var billing = route == null ? null : new ProviderBilling(route.instituteId(),
+                route.connection().provider(), route.connection().projectId());
+        var recordUsage = usageRecorder(principal, Feature.QUESTION_GENERATION, billing);
+        var batch = route == null
+                ? aiTextGenerator.generateMcqs(subject.getName(), req, recordUsage)
+                : route.provider().generate(route.connection(), subject.getName(), req, recordUsage);
 
+        return new TransactionTemplate(transactionManager).execute(status ->
+                saveDrafts(req, principal, onProgress, subject, batch));
+    }
+
+    private GeneratedQuestionsResponse saveDrafts(GenerateQuestionsRequest req, AuthPrincipal principal,
+                                                  Consumer<AiProgressEvent> onProgress, SubjectEntity subject,
+                                                  GeneratedMcqBatch batch) {
         String classLevel = req.classLevel() != null && !req.classLevel().isBlank()
                 ? req.classLevel().trim()
                 : "Class 12";
@@ -159,20 +194,43 @@ public class AiWorkflowService {
     /**
      * Explains a question for a student only if it is practice-only or from a released submitted attempt.
      */
-    @Transactional(readOnly = true)
     public ExplainQuestionResponse explainQuestionForStudent(Long questionId, String selectedOption, AuthPrincipal principal) {
+        if (!studentExplanationsEnabled()) {
+            throw new AccessDeniedException("Student AI explanations are disabled");
+        }
+        TransactionTemplate read = new TransactionTemplate(transactionManager);
+        read.setReadOnly(true);
+        ExplanationContext context = read.execute(status -> loadExplanationContext(questionId, principal.userId()));
+        String explanation = aiTextGenerator.explainQuestion(context.question(), context.subjectName(), selectedOption,
+                usageRecorder(principal, Feature.QUESTION_EXPLANATION, null));
+        return new ExplainQuestionResponse(questionId, explanation);
+    }
+
+    private record ExplanationContext(QuestionEntity question, String subjectName) {}
+
+    private ExplanationContext loadExplanationContext(Long questionId, Long userId) {
         QuestionEntity question = questionRepository.findById(questionId)
                 .orElseThrow(() -> new IllegalArgumentException("Question not found: " + questionId));
 
-        if (!canStudentViewExplanation(question, principal.userId())) {
+        if (!canStudentViewExplanation(question, userId)) {
             throw new AccessDeniedException("Solutions are not available for this question yet");
         }
 
         String subjectName = subjectRepository.findById(question.getSubjectId())
                 .map(SubjectEntity::getName)
                 .orElse("General");
-        String explanation = aiTextGenerator.explainQuestion(question, subjectName, selectedOption);
-        return new ExplainQuestionResponse(questionId, explanation);
+        return new ExplanationContext(question, subjectName);
+    }
+
+    private Consumer<AiTextGenerator.TokenUsage> usageRecorder(AuthPrincipal principal, Feature feature, ProviderBilling billing) {
+        return usage -> {
+            if (principal == null) return;
+            try {
+                aiUsage.record(principal, feature, usage, billing);
+            } catch (DataAccessException | TransactionException ex) {
+                log.warn("Could not record AI usage for feature {} and user {}", feature, principal.userId(), ex);
+            }
+        };
     }
 
     private boolean canStudentViewExplanation(QuestionEntity question, Long userId) {

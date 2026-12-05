@@ -1,10 +1,18 @@
 package com.mahaveer.examination;
 
+import com.mahaveer.examination.ai.AiTextGenerator.TokenUsage;
+import com.mahaveer.examination.ai.GoogleCloudInstituteAiProvider;
+import com.mahaveer.examination.dto.AiDtos.GeneratedMcqBatch;
+import com.mahaveer.examination.dto.AiDtos.GeneratedMcqDraft;
+import com.mahaveer.examination.dto.AiUsageDtos.Feature;
+import com.mahaveer.examination.entity.RoleType;
 import com.mahaveer.examination.entity.ExternalOrderEntity;
 import com.mahaveer.examination.entity.PaymentGatewayConfigEntity;
 import com.mahaveer.examination.repository.ExternalOrderRepository;
 import com.mahaveer.examination.repository.InstituteInvoiceRepository;
 import com.mahaveer.examination.repository.PaymentGatewayConfigRepository;
+import com.mahaveer.examination.security.AuthPrincipal;
+import com.mahaveer.examination.service.AiUsageService;
 import com.mahaveer.examination.service.ExamEngineService;
 import java.sql.Timestamp;
 import java.util.List;
@@ -12,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -22,19 +31,24 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "app.ai.institute-pilot-enabled=true")
 @AutoConfigureMockMvc
 class Phase3To8IntegrationTest {
 
@@ -55,6 +69,165 @@ class Phase3To8IntegrationTest {
 
     @Autowired
     private InstituteInvoiceRepository invoiceRepository;
+
+    @Autowired
+    private AiUsageService aiUsage;
+
+    @MockitoBean
+    private GoogleCloudInstituteAiProvider instituteProvider;
+
+    @Test
+    void institutePilotUsesApprovedProjectAndSnapshotsAgreedSoftwarePrice() throws Exception {
+        when(instituteProvider.id()).thenReturn(GoogleCloudInstituteAiProvider.ID);
+        when(instituteProvider.generate(any(), any(), any(), any())).thenAnswer(invocation -> {
+            Consumer<TokenUsage> usage = invocation.getArgument(3);
+            usage.accept(new TokenUsage("gemini-test", 35, 55, 100));
+            return new GeneratedMcqBatch(List.of(new GeneratedMcqDraft(
+                    "Which choice is correct?", "One", "Two", "Three", "Four", "A", "One is correct.")));
+        }).thenThrow(new IllegalStateException("Institute provider unavailable"));
+
+        String admin = "Bearer " + login("admin@mahaveeredutech.in", "Admin@2026");
+        String email = "direct-ai-pilot@mahaveer.test";
+        String institute = registerInstitute("Direct AI Pilot", email);
+        mockMvc.perform(post("/api/v1/admin/institutes/" + institute + "/approve").header("Authorization", admin))
+                .andExpect(status().isOk());
+        String owner = "Bearer " + login(email, "Pass@123");
+        String base = "/api/v1/institutes/" + institute + "/ai-pilot";
+        String connect = """
+                {"provider":"GOOGLE_VERTEX","projectId":"aa-pilot-123","location":"global","model":"gemini-test",
+                 "serviceAccount":"mah-ai@aa-pilot-123.iam.gserviceaccount.com","enabled":true}
+                """;
+        mockMvc.perform(put(base + "/connection").header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(connect))
+                .andExpect(status().isConflict());
+        mockMvc.perform(put(base + "/software-price").header("Authorization", owner)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyFeePaise\":120001}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put(base + "/software-price").header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyFeePaise\":120001.9}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(base + "/software-price").header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyFeePaise\":120001}"))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(put(base + "/connection").header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(connect))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(base).header("Authorization", owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.connection.projectId").doesNotExist())
+                .andExpect(jsonPath("$.monthlyFeePaise").value(120001));
+
+        String invoice = base + "/invoices/2026-12";
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Integer> issue = () -> mockMvc.perform(put(invoice).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.amountInr").value(1200.01))
+                    .andExpect(jsonPath("$.invoiceType").value("AI_SOFTWARE"))
+                    .andExpect(jsonPath("$.invoiceNumber").value("INV-AI-" + institute + "-2026-12"))
+                    .andReturn().getResponse().getStatus();
+            var issued = pool.invokeAll(List.of(issue, issue));
+            Assertions.assertEquals(200, issued.get(0).get());
+            Assertions.assertEquals(200, issued.get(1).get());
+        } finally {
+            pool.shutdownNow();
+        }
+        Assertions.assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM institute_invoices WHERE institute_id = ? AND invoice_type = 'AI_SOFTWARE'
+                """, Integer.class, Long.parseLong(institute)));
+        mockMvc.perform(put(base + "/software-price").header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyFeePaise\":130002}"))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(put(invoice).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.amountInr").value(1200.01));
+        mockMvc.perform(put(base + "/invoices/2027-01").header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.amountInr").value(1300.02));
+
+        jdbc.update("INSERT INTO subjects(name) VALUES (?)", "AI Pilot subject");
+        Long subject = jdbc.queryForObject("SELECT id FROM subjects WHERE name = ?", Long.class, "AI Pilot subject");
+        String prompt = """
+                {"subjectId":%d,"chapter":"One","topic":"Two","difficulty":"Easy","count":1}
+                """.formatted(subject);
+        String generation = "/api/v1/ai/questions/generate";
+        mockMvc.perform(post(generation).header("Authorization", owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(prompt))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(generation).param("instituteId", institute).header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content(prompt))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(generation).param("instituteId", institute).header("Authorization", owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(prompt))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.createdCount").value(1));
+        mockMvc.perform(post(generation).param("instituteId", institute).header("Authorization", owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(prompt))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("Institute provider unavailable"));
+        Assertions.assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_usage_events WHERE institute_id = ? AND total_tokens = 100
+                    AND billing_source = 'INSTITUTE_PROJECT' AND provider = 'GOOGLE_VERTEX'
+                    AND provider_project_id = 'aa-pilot-123'
+                """, Integer.class, Long.parseLong(institute)));
+    }
+
+    @Test
+    void aiUsageReportsFilteredTokensAndAllowancesOnlyToPlatformAdmins() throws Exception {
+        String url = "/api/v1/admin/ai-usage";
+        String admin = "Bearer " + login("admin@mahaveeredutech.in", "Admin@2026");
+        String studentEmail = "ai-usage-student@mahaveer.test";
+        String student = "Bearer " + registerExternalStudent("AI Usage Student", studentEmail);
+        String instituteEmail = "ai-usage-institute@mahaveer.test";
+        String instituteId = registerInstitute("AI Usage Institute", instituteEmail);
+        mockMvc.perform(post("/api/v1/admin/institutes/" + instituteId + "/approve").header("Authorization", admin))
+                .andExpect(status().isOk());
+
+        Long ownerId = jdbc.queryForObject("SELECT id FROM users WHERE email = ?", Long.class, instituteEmail);
+        Long studentId = jdbc.queryForObject("SELECT id FROM users WHERE email = ?", Long.class, studentEmail);
+        aiUsage.record(new AuthPrincipal(ownerId, instituteEmail, RoleType.INSTITUTE_ADMIN),
+                Feature.QUESTION_GENERATION, new TokenUsage("gemini-test", 40, 50, 100));
+        aiUsage.record(new AuthPrincipal(studentId, studentEmail, RoleType.EXTERNAL_STUDENT),
+                Feature.QUESTION_EXPLANATION, new TokenUsage("gemini-test", null, null, null));
+
+        String today = LocalDate.now(ZoneId.of("Asia/Kolkata")).toString();
+        mockMvc.perform(get(url).param("from", today).param("to", today).header("Authorization", student))
+                .andExpect(status().isForbidden());
+        String allowanceUrl = url + "/allowances/" + instituteId;
+        mockMvc.perform(put(allowanceUrl).header("Authorization", student)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyTokens\":150}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(url).param("from", today).param("to", today).param("user", "ai-usage-").header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.requests").value(2))
+                .andExpect(jsonPath("$.totals.meteredRequests").value(1))
+                .andExpect(jsonPath("$.totals.totalTokens").value(100))
+                .andExpect(jsonPath("$.institutes[0].name").value("AI Usage Institute"))
+                .andExpect(jsonPath("$.institutes[1].name").value("Independent students"))
+                .andExpect(jsonPath("$.users[0].email").value(instituteEmail));
+        mockMvc.perform(get(url).param("from", today).param("to", today)
+                        .param("instituteId", instituteId).param("user", "AI-USAGE-INSTITUTE")
+                        .param("feature", "QUESTION_GENERATION").header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.requests").value(1))
+                .andExpect(jsonPath("$.features[0].usage.outputTokens").value(50));
+        mockMvc.perform(get(url).param("from", "2000-01-01").param("to", "2000-01-02").header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.requests").value(0));
+
+        mockMvc.perform(put(allowanceUrl).header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyTokens\":150}"))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(put(allowanceUrl).header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyTokens\":200}"))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(url + "/allowances").header("Authorization", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.monthStart").exists());
+        Assertions.assertEquals(100L, aiUsage.allowances().institutes().stream()
+                .filter(row -> row.instituteId() == Long.parseLong(instituteId)).findFirst().orElseThrow().remainingTokens());
+
+        mockMvc.perform(put(allowanceUrl).header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"monthlyTokens\":null}"))
+                .andExpect(status().isNoContent());
+        Assertions.assertNull(aiUsage.allowances().institutes().stream()
+                .filter(row -> row.instituteId() == Long.parseLong(instituteId)).findFirst().orElseThrow().monthlyTokens());
+    }
 
     @Test
     void aiStreamRequiresAuthenticationAndCompletesAsyncDispatch() throws Exception {

@@ -29,6 +29,10 @@ public class InstituteInvoiceEntity {
     @Column(name = "billing_period", nullable = false, length = 100)
     private String billingPeriod;
 
+    @Column(name = "invoice_type", nullable = false, length = 30)
+    @Builder.Default
+    private String invoiceType = "PER_STUDENT";
+
     @Column(name = "eligible_students", nullable = false)
     @Builder.Default
     private Integer eligibleStudents = 0;

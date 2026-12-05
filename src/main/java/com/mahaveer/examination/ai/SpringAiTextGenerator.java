@@ -5,9 +5,18 @@ import com.mahaveer.examination.dto.AiDtos.GeneratedMcqBatch;
 import com.mahaveer.examination.entity.QuestionEntity;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisor;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisorChain;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
+
+import java.util.function.Consumer;
 
 /**
  * Spring AI {@link ChatClient} implementation of {@link AiTextGenerator}.
@@ -33,8 +42,12 @@ public class SpringAiTextGenerator implements AiTextGenerator {
     }
 
     @Override
-    public GeneratedMcqBatch generateMcqs(String subjectName, GenerateQuestionsRequest request) {
-        ChatClient client = requireClient();
+    public GeneratedMcqBatch generateMcqs(String subjectName, GenerateQuestionsRequest request, Consumer<TokenUsage> onUsage) {
+        return generateMcqs(requireClient(), subjectName, request, onUsage);
+    }
+
+    GeneratedMcqBatch generateMcqs(ChatClient client, String subjectName, GenerateQuestionsRequest request,
+                                   Consumer<TokenUsage> onUsage) {
         int count = request.count() != null ? request.count() : 3;
         String classLevel = request.classLevel() != null && !request.classLevel().isBlank()
                 ? request.classLevel().trim()
@@ -62,6 +75,7 @@ public class SpringAiTextGenerator implements AiTextGenerator {
         );
 
         GeneratedMcqBatch batch = client.prompt()
+                .advisors(new UsageAdvisor(onUsage))
                 .system(systemPrompt)
                 .user(userPrompt)
                 .call()
@@ -74,7 +88,8 @@ public class SpringAiTextGenerator implements AiTextGenerator {
     }
 
     @Override
-    public String explainQuestion(QuestionEntity question, String subjectName, String selectedOption) {
+    public String explainQuestion(QuestionEntity question, String subjectName, String selectedOption,
+                                  Consumer<TokenUsage> onUsage) {
         ChatClient client = requireClient();
         String systemPrompt = """
                 You are a concise, encouraging STEM tutor.
@@ -98,6 +113,7 @@ public class SpringAiTextGenerator implements AiTextGenerator {
         );
 
         String response = client.prompt()
+                .advisors(new UsageAdvisor(onUsage))
                 .system(systemPrompt)
                 .user(userPrompt)
                 .call()
@@ -107,6 +123,35 @@ public class SpringAiTextGenerator implements AiTextGenerator {
             throw new IllegalStateException("AI provider returned an empty explanation.");
         }
         return response.trim();
+    }
+
+    private record UsageAdvisor(Consumer<TokenUsage> onUsage) implements CallAdvisor {
+        @Override
+        public String getName() {
+            return "Mahaveer AI usage";
+        }
+
+        @Override
+        public int getOrder() {
+            return 0;
+        }
+
+        @Override
+        public ChatClientResponse adviseCall(ChatClientRequest request, CallAdvisorChain chain) {
+            ChatClientResponse result = chain.nextCall(request);
+            ChatResponse response = result.chatResponse();
+            ChatResponseMetadata metadata = response == null ? null : response.getMetadata();
+            Usage usage = metadata == null ? null : metadata.getUsage();
+            Integer total = usage == null ? null : usage.getTotalTokens();
+            // Spring AI's Gemini adapter can supply a zero-filled Usage for missing provider metadata.
+            onUsage.accept(new TokenUsage(
+                    metadata == null ? null : metadata.getModel(),
+                    usage == null ? null : usage.getPromptTokens(),
+                    usage == null ? null : usage.getCompletionTokens(),
+                    total != null && total > 0 ? total : null
+            ));
+            return result;
+        }
     }
 
     private ChatClient requireClient() {

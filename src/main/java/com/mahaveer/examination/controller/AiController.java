@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -40,29 +41,31 @@ public class AiController {
     @GetMapping("/status")
     @PreAuthorize("isAuthenticated()")
     public AiStatusResponse status() {
-        return new AiStatusResponse(aiWorkflowService.isConfigured());
+        return new AiStatusResponse(aiWorkflowService.isConfigured(), aiWorkflowService.studentExplanationsEnabled());
     }
 
     @PostMapping("/questions/generate")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public GeneratedQuestionsResponse generateQuestions(
             @Valid @RequestBody GenerateQuestionsRequest request,
+            @RequestParam(required = false) Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return aiWorkflowService.generateAndSaveDraftQuestions(request, principal);
+        return aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, event -> {});
     }
 
     @PostMapping(value = "/questions/generate-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN')")
     public SseEmitter generateQuestionsStream(
             @Valid @RequestBody GenerateQuestionsRequest request,
+            @RequestParam(required = false) Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         SseEmitter emitter = new SseEmitter(180_000L);
         CompletableFuture.runAsync(() -> {
             try {
-                GeneratedQuestionsResponse result = aiWorkflowService.generateAndSaveDraftQuestions(request, principal, event -> {
+                GeneratedQuestionsResponse result = aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, event -> {
                     try {
                         emitter.send(SseEmitter.event().name("progress").data(event));
                     } catch (IOException ignored) {

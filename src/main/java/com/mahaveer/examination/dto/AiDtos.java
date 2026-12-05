@@ -49,7 +49,7 @@ public final class AiDtos {
     public record ExplainQuestionResponse(Long questionId, String explanation) {
     }
 
-    public record AiStatusResponse(boolean configured) {
+    public record AiStatusResponse(boolean configured, boolean studentExplanationsEnabled) {
     }
 
     public record GeneratedQuestionsResponse(int createdCount, List<Long> questionIds, List<String> codes) {
