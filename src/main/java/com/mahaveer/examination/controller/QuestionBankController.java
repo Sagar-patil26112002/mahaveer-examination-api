@@ -48,14 +48,14 @@ public class QuestionBankController {
     }
 
     @GetMapping("/institute/{instituteId}/review")
-    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
     public List<Map<String, Object>> listInstituteReview(@PathVariable Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal) {
         return service.listInstituteQuestions(instituteId, principal, true);
     }
 
     @PatchMapping("/institute/{instituteId}/{id}/status")
-    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
     public QuestionEntity updateInstituteStatus(@PathVariable Long instituteId, @PathVariable Long id,
             @Valid @RequestBody UpdateQaStatusRequest request, @AuthenticationPrincipal AuthPrincipal principal) {
         return service.updateInstituteQaStatus(instituteId, id, request.qaStatus(), principal);

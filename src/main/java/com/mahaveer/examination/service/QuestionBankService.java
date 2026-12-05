@@ -56,7 +56,10 @@ public class QuestionBankService {
     public List<Map<String, Object>> listInstituteQuestions(Long instituteId, AuthPrincipal principal, boolean review) {
         instituteOperations.requireActiveInstituteAccess(instituteId, principal);
         if (review) {
-            return describeQuestions(questionRepository.findByOwnerInstituteIdOrderByIdDesc(instituteId));
+            List<QuestionEntity> reviewQueue = questionRepository.findByOwnerInstituteIdOrderByIdDesc(instituteId).stream()
+                    .filter(question -> "REVIEW".equals(question.getQaStatus()) || "APPROVED".equals(question.getQaStatus()))
+                    .toList();
+            return describeQuestions(reviewQueue);
         }
         List<QuestionEntity> questions = new ArrayList<>(listQuestions("PUBLISHED"));
         questions.addAll(questionRepository.findByOwnerInstituteIdAndQaStatusOrderByIdDesc(instituteId, "PUBLISHED"));
