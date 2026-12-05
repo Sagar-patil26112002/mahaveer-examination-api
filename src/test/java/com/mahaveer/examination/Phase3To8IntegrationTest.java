@@ -30,6 +30,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -54,6 +55,31 @@ class Phase3To8IntegrationTest {
 
     @Autowired
     private InstituteInvoiceRepository invoiceRepository;
+
+    @Test
+    void aiStreamRequiresAuthenticationAndCompletesAsyncDispatch() throws Exception {
+        String endpoint = "/api/v1/ai/questions/generate-stream";
+        String payload = """
+                {"subjectId":9223372036854775807,"chapter":"Thermodynamics",
+                 "topic":"Entropy","difficulty":"Hard","count":1}
+                """;
+
+        mockMvc.perform(post(endpoint).contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isForbidden());
+
+        String adminToken = login("admin@mahaveeredutech.in", "Admin@2026");
+        MvcResult stream = mockMvc.perform(post(endpoint)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(stream))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("\"stage\":\"ERROR\"")));
+    }
 
     @Test
     void fullEndToEndEntitlementsBillingBulkImportAndExamScoring() throws Exception {

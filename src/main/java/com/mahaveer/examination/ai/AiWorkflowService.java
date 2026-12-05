@@ -138,10 +138,10 @@ public class AiWorkflowService {
             codes.add(saved.getCode());
             onProgress.accept(new AiProgressEvent(
                     "SAVING",
-                    "Saved draft " + codes.size() + " of " + totalGenerated + " (" + saved.getCode() + ")",
+                    "Saving draft " + codes.size() + " of " + totalGenerated,
                     codes.size(),
                     totalGenerated,
-                    List.copyOf(codes)
+                    List.of()
             ));
         }
 
@@ -152,14 +152,6 @@ public class AiWorkflowService {
                 .scope("Content QA")
                 .detail("Generated " + ids.size() + " DRAFT MCQs for " + subject.getName() + " / " + req.topic())
                 .build());
-
-        onProgress.accept(new AiProgressEvent(
-                "DONE",
-                "Generated " + ids.size() + " draft MCQs for QA review.",
-                ids.size(),
-                totalGenerated,
-                List.copyOf(codes)
-        ));
 
         return new GeneratedQuestionsResponse(ids.size(), ids, codes);
     }

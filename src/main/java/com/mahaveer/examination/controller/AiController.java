@@ -62,14 +62,23 @@ public class AiController {
         SseEmitter emitter = new SseEmitter(180_000L);
         CompletableFuture.runAsync(() -> {
             try {
-                aiWorkflowService.generateAndSaveDraftQuestions(request, principal, event -> {
+                GeneratedQuestionsResponse result = aiWorkflowService.generateAndSaveDraftQuestions(request, principal, event -> {
                     try {
                         emitter.send(SseEmitter.event().name("progress").data(event));
                     } catch (IOException ignored) {
                         // Client disconnected.
                     }
                 });
+                emitter.send(SseEmitter.event().name("progress").data(new AiProgressEvent(
+                        "DONE",
+                        "Generated " + result.createdCount() + " draft MCQs for QA review.",
+                        result.createdCount(),
+                        result.createdCount(),
+                        result.codes()
+                )));
                 emitter.complete();
+            } catch (IOException ignored) {
+                // The client disconnected after the transaction finished.
             } catch (Exception ex) {
                 try {
                     String message = ex.getMessage() != null ? ex.getMessage() : "AI generation failed";
