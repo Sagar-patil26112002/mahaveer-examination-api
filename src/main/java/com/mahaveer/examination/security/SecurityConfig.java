@@ -45,7 +45,8 @@ public class SecurityConfig {
                                 PathPatternRequestMatcher.withDefaults()
                                         .matcher(HttpMethod.POST, "/api/v1/ai/questions/generate-stream")
                         )).permitAll()
-                        .requestMatchers("/api/v1/auth/**", "/api/v1/billing/webhooks/razorpay", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
+                        .requestMatchers("/api/v1/auth/**", "/api/v1/billing/webhooks/razorpay",
+                                "/api/v1/billing/webhooks/ai-credits-razorpay", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/exams/**", "/api/v1/billing/external/products").permitAll()
                         .requestMatchers("/mcp/**", "/sse/**").hasRole("PLATFORM_ADMIN")
                         .anyRequest().authenticated()

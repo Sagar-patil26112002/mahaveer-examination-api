@@ -1,6 +1,7 @@
 package com.mahaveer.examination.dto;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 
 public final class AiUsageDtos {
@@ -16,8 +17,10 @@ public final class AiUsageDtos {
 
     public record FeatureUsage(Feature feature, Totals usage) {}
 
+    public record SourceUsage(String source, Totals usage) {}
+
     public record UsageReport(Totals totals, List<InstituteUsage> institutes, List<UserUsage> users,
-                              List<FeatureUsage> features) {}
+                              List<FeatureUsage> features, List<SourceUsage> sources) {}
 
     public record AllowanceRequest(Long monthlyTokens) {}
 
@@ -25,4 +28,8 @@ public final class AiUsageDtos {
                                      Long remainingTokens, long unmeteredRequests) {}
 
     public record Allowances(LocalDate monthStart, LocalDate monthEnd, List<InstituteAllowance> institutes) {}
+
+    public record PlatformBudgetRequest(long tokenLimit) {}
+    public record PlatformBudget(YearMonth month, long tokenLimit, long usedTokens, long remainingTokens,
+                                 long unmeteredRequests, long managedCreditRequests, long instituteProjectRequests) {}
 }

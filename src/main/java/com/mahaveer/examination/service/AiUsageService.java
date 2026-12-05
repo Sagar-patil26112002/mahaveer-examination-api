@@ -2,11 +2,14 @@ package com.mahaveer.examination.service;
 
 import com.mahaveer.examination.ai.AiTextGenerator.TokenUsage;
 import com.mahaveer.examination.dto.AiUsageDtos.Allowances;
+import com.mahaveer.examination.dto.AiUsageDtos.PlatformBudget;
+import com.mahaveer.examination.dto.AiUsageDtos.PlatformBudgetRequest;
 import com.mahaveer.examination.dto.AiUsageDtos.Feature;
 import com.mahaveer.examination.dto.AiUsageDtos.FeatureUsage;
 import com.mahaveer.examination.dto.AiUsageDtos.InstituteAllowance;
 import com.mahaveer.examination.dto.AiUsageDtos.InstituteUsage;
 import com.mahaveer.examination.dto.AiUsageDtos.Totals;
+import com.mahaveer.examination.dto.AiUsageDtos.SourceUsage;
 import com.mahaveer.examination.dto.AiUsageDtos.UsageReport;
 import com.mahaveer.examination.dto.AiUsageDtos.UserUsage;
 import com.mahaveer.examination.security.AuthPrincipal;
@@ -27,11 +30,16 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class AiUsageService {
-    public record ProviderBilling(long instituteId, String provider, String projectId) {}
+    public record ProviderBilling(long instituteId, String provider, String projectId, UUID creditOperationId) {
+        public ProviderBilling(long instituteId, String provider, String projectId) {
+            this(instituteId, provider, projectId, null);
+        }
+    }
     private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Kolkata");
     private static final long MAX_ALLOWANCE = 999_999_999_999L;
     private static final String AGGREGATES = """
@@ -61,12 +69,13 @@ public class AiUsageService {
         jdbc.update("""
                 INSERT INTO ai_usage_events
                     (user_id, institute_id, actor_role, feature, model, input_tokens, output_tokens, total_tokens,
-                     recorded_at, billing_source, provider, provider_project_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     recorded_at, billing_source, provider, provider_project_id, credit_operation_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, principal.userId(), instituteId, principal.role().name(), feature.name(), usage.model(),
                 usage.inputTokens(), usage.outputTokens(), usage.totalTokens(), Timestamp.from(Instant.now()),
-                billing == null ? "MAHAVEER_PROJECT" : "INSTITUTE_PROJECT",
-                billing == null ? null : billing.provider(), billing == null ? null : billing.projectId());
+                billing == null || billing.creditOperationId() != null ? "MAHAVEER_PROJECT" : "INSTITUTE_PROJECT",
+                billing == null ? null : billing.provider(), billing == null ? null : billing.projectId(),
+                billing == null || billing.creditOperationId() == null ? null : billing.creditOperationId().toString());
     }
 
     private Long resolveInstitute(AuthPrincipal principal) {
@@ -131,7 +140,11 @@ public class AiUsageService {
         List<FeatureUsage> features = namedJdbc.query(
                 "SELECT e.feature, " + AGGREGATES + source + " GROUP BY e.feature ORDER BY total_tokens DESC, e.feature",
                 params, (row, index) -> new FeatureUsage(Feature.valueOf(row.getString("feature")), totals(row)));
-        return new UsageReport(totals, institutes, users, features);
+        List<SourceUsage> sources = namedJdbc.query(
+                "SELECT COALESCE(e.billing_source, 'UNKNOWN') AS source_name, " + AGGREGATES + source
+                        + " GROUP BY e.billing_source ORDER BY total_tokens DESC, source_name", params,
+                (row, index) -> new SourceUsage(row.getString("source_name"), totals(row)));
+        return new UsageReport(totals, institutes, users, features, sources);
     }
 
     @Transactional(readOnly = true)
@@ -178,6 +191,41 @@ public class AiUsageService {
                     ON DUPLICATE KEY UPDATE monthly_tokens = ?
                     """, instituteId, monthlyTokens, monthlyTokens);
         }
+    }
+
+    @Transactional(readOnly = true)
+    public PlatformBudget platformBudget() {
+        YearMonth month = YearMonth.now(REPORT_ZONE);
+        LocalDate start = month.atDay(1);
+        Long limit = jdbc.query("SELECT token_limit FROM ai_platform_token_budgets WHERE month_start = ?",
+                (row, index) -> row.getLong(1), start).stream().findFirst().orElse(0L);
+        var usage = jdbc.queryForMap("""
+                SELECT COALESCE(SUM(CASE WHEN billing_source = 'MAHAVEER_PROJECT' THEN total_tokens ELSE 0 END), 0) AS used,
+                       COALESCE(SUM(CASE WHEN billing_source = 'MAHAVEER_PROJECT' AND total_tokens IS NULL THEN 1 ELSE 0 END), 0) AS unmetered,
+                       COALESCE(SUM(CASE WHEN credit_operation_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS managed
+                FROM ai_usage_events WHERE recorded_at >= ? AND recorded_at < ?
+                """, startOfDay(start), startOfDay(month.plusMonths(1).atDay(1)));
+        long used = ((Number) usage.get("used")).longValue();
+        long unmetered = ((Number) usage.get("unmetered")).longValue();
+        long managed = ((Number) usage.get("managed")).longValue();
+        long instituteProject = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_usage_events WHERE billing_source = 'INSTITUTE_PROJECT'
+                  AND recorded_at >= ? AND recorded_at < ?
+                """, Long.class, startOfDay(start), startOfDay(month.plusMonths(1).atDay(1)));
+        return new PlatformBudget(month, limit, used, limit == 0 ? 0 : Math.max(0, limit - used),
+                unmetered, managed, instituteProject);
+    }
+
+    @Transactional
+    public void savePlatformBudget(PlatformBudgetRequest request) {
+        if (request.tokenLimit() < 1 || request.tokenLimit() > MAX_ALLOWANCE) {
+            throw new IllegalArgumentException("Monthly token budget must be between 1 and " + MAX_ALLOWANCE);
+        }
+        YearMonth month = YearMonth.now(REPORT_ZONE);
+        jdbc.update("""
+                INSERT INTO ai_platform_token_budgets (month_start, token_limit) VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE token_limit = ?
+                """, month.atDay(1), request.tokenLimit(), request.tokenLimit());
     }
 
     private static Timestamp startOfDay(LocalDate date) {

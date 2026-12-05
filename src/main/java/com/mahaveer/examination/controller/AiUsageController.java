@@ -2,6 +2,8 @@ package com.mahaveer.examination.controller;
 
 import com.mahaveer.examination.dto.AiUsageDtos.AllowanceRequest;
 import com.mahaveer.examination.dto.AiUsageDtos.Allowances;
+import com.mahaveer.examination.dto.AiUsageDtos.PlatformBudget;
+import com.mahaveer.examination.dto.AiUsageDtos.PlatformBudgetRequest;
 import com.mahaveer.examination.dto.AiUsageDtos.Feature;
 import com.mahaveer.examination.dto.AiUsageDtos.UsageReport;
 import com.mahaveer.examination.service.AiUsageService;
@@ -46,5 +48,16 @@ public class AiUsageController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void saveAllowance(@PathVariable long instituteId, @RequestBody AllowanceRequest request) {
         usage.saveAllowance(instituteId, request.monthlyTokens());
+    }
+
+    @GetMapping("/platform-budget")
+    public PlatformBudget platformBudget() {
+        return usage.platformBudget();
+    }
+
+    @PutMapping("/platform-budget")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void savePlatformBudget(@RequestBody PlatformBudgetRequest request) {
+        usage.savePlatformBudget(request);
     }
 }

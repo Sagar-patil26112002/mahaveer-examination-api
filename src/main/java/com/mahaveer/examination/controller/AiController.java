@@ -26,6 +26,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -50,9 +51,10 @@ public class AiController {
     public GeneratedQuestionsResponse generateQuestions(
             @Valid @RequestBody GenerateQuestionsRequest request,
             @RequestParam(required = false) Long instituteId,
+            @RequestParam(required = false) UUID requestId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, event -> {});
+        return aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, requestId, event -> {});
     }
 
     @PostMapping(value = "/questions/generate-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -60,12 +62,13 @@ public class AiController {
     public SseEmitter generateQuestionsStream(
             @Valid @RequestBody GenerateQuestionsRequest request,
             @RequestParam(required = false) Long instituteId,
+            @RequestParam(required = false) UUID requestId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         SseEmitter emitter = new SseEmitter(180_000L);
         CompletableFuture.runAsync(() -> {
             try {
-                GeneratedQuestionsResponse result = aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, event -> {
+                GeneratedQuestionsResponse result = aiWorkflowService.generateAndSaveDraftQuestions(request, principal, instituteId, requestId, event -> {
                     try {
                         emitter.send(SseEmitter.event().name("progress").data(event));
                     } catch (IOException ignored) {

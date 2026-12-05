@@ -37,6 +37,7 @@ public class InstituteAiPilotService {
     private final List<InstituteAiProvider> providers;
     private final InstituteOperationsService institutes;
     private final InstituteAiCommercialService commercial;
+    private final AiCreditService credits;
     private final AuditLogRepository audit;
 
     @Value("${app.ai.institute-pilot-enabled:false}")
@@ -61,6 +62,9 @@ public class InstituteAiPilotService {
         Connection connection = new Connection(request.provider().strip(), request.projectId().strip(),
                 request.location().strip(), request.serviceAccount().strip(), request.model().strip(), request.enabled());
         provider(connection.provider()).validate(connection);
+        if (connection.enabled() && credits.isSelectedForUpdate(instituteId)) {
+            throw new IllegalStateException("Disable managed credits before enabling institute-owned Google billing");
+        }
         if (connection.enabled() && commercial.lockedMonthlyFee(instituteId).isEmpty()) {
             throw new IllegalStateException("Set the agreed monthly software price before enabling the pilot");
         }

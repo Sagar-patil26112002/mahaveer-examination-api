@@ -24,6 +24,7 @@ import com.mahaveer.examination.repository.TestRepository;
 import com.mahaveer.examination.security.AuthPrincipal;
 import com.mahaveer.examination.service.AiUsageService;
 import com.mahaveer.examination.service.AiUsageService.ProviderBilling;
+import com.mahaveer.examination.service.AiCreditService;
 import com.mahaveer.examination.service.InstituteAiPilotService;
 import com.mahaveer.examination.service.InstituteAiPilotService.Route;
 import com.mahaveer.examination.service.QuestionBankService;
@@ -37,7 +38,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.DigestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,6 +67,7 @@ public class AiWorkflowService {
     private final AuditLogRepository auditLogRepository;
     private final AiUsageService aiUsage;
     private final InstituteAiPilotService institutePilot;
+    private final AiCreditService credits;
     private final PlatformTransactionManager transactionManager;
 
     @Value("${app.ai.student-explanations-enabled:false}")
@@ -84,15 +88,30 @@ public class AiWorkflowService {
             GenerateQuestionsRequest req,
             AuthPrincipal principal,
             Long instituteId,
+            UUID requestId,
             Consumer<AiProgressEvent> onProgress
     ) {
         Route route = null;
+        boolean managed = false;
+        String fingerprint = null;
         if (principal.role() == RoleType.PLATFORM_ADMIN) {
             if (instituteId != null) {
                 throw new AccessDeniedException("Platform AI cannot bill an institute project");
             }
         } else {
-            route = institutePilot.requireRoute(instituteId, principal);
+            if (instituteId != null && requestId != null) {
+                fingerprint = DigestUtils.md5DigestAsHex(req.toString().getBytes(StandardCharsets.UTF_8));
+                var previous = credits.status(instituteId, principal, requestId, fingerprint);
+                if (previous.isPresent()) {
+                    var operation = previous.get();
+                    if (operation.result() != null) return operation.result();
+                    throw new IllegalStateException("RESERVED".equals(operation.state())
+                            ? "Request is still processing. Check its status."
+                            : "This request ended and its credit hold was released. Start a new request.");
+                }
+            }
+            managed = instituteId != null && credits.isSelected(instituteId);
+            if (!managed) route = institutePilot.requireRoute(instituteId, principal);
         }
         int requestedCount = req.count() != null ? req.count() : 3;
         onProgress.accept(new AiProgressEvent(
@@ -104,6 +123,11 @@ public class AiWorkflowService {
         ));
 
         SubjectEntity subject = subjectCatalogService.requireActive(req.subjectId(), null);
+        if (managed) {
+            if (requestId == null) throw new IllegalArgumentException("A request reference is required to use AI credits");
+            if (!isConfigured()) throw new IllegalStateException("Mahaveer AI provider is unavailable");
+            return generateWithCredits(req, principal, instituteId, requestId, fingerprint, requestedCount, subject, onProgress);
+        }
         onProgress.accept(new AiProgressEvent(
                 "GENERATING",
                 "Generating " + requestedCount + " " + req.difficulty().trim() + " MCQs for " + req.topic().trim() + "...",
@@ -121,6 +145,35 @@ public class AiWorkflowService {
 
         return new TransactionTemplate(transactionManager).execute(status ->
                 saveDrafts(req, principal, onProgress, subject, batch));
+    }
+
+    private GeneratedQuestionsResponse generateWithCredits(GenerateQuestionsRequest req, AuthPrincipal principal,
+                                                             long instituteId, UUID requestId, String fingerprint,
+                                                             int count, SubjectEntity subject, Consumer<AiProgressEvent> onProgress) {
+        credits.reserve(instituteId, principal, requestId, fingerprint, count);
+        try {
+            onProgress.accept(new AiProgressEvent("GENERATING", "Generating draft MCQs with reserved AI credits",
+                    0, count, List.of()));
+            var batch = aiTextGenerator.generateMcqs(subject.getName(), req,
+                    usageRecorder(principal, Feature.QUESTION_GENERATION,
+                            new ProviderBilling(instituteId, null, null, requestId)));
+            if (batch.questions().size() != count) {
+                throw new IllegalStateException("AI returned a different number of questions. Your credits were released.");
+            }
+            return new TransactionTemplate(transactionManager).execute(status -> {
+                var result = saveDrafts(req, principal, onProgress, subject, batch);
+                credits.complete(instituteId, requestId, result);
+                return result;
+            });
+        } catch (RuntimeException ex) {
+            try {
+                credits.release(instituteId, requestId);
+            } catch (RuntimeException recoveryError) {
+                ex.addSuppressed(recoveryError);
+                log.warn("AI credit hold will be reconciled for request {}", requestId, recoveryError);
+            }
+            throw ex;
+        }
     }
 
     private GeneratedQuestionsResponse saveDrafts(GenerateQuestionsRequest req, AuthPrincipal principal,
