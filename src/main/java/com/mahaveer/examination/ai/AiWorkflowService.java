@@ -1,5 +1,6 @@
 package com.mahaveer.examination.ai;
 
+import com.mahaveer.examination.dto.AiDtos.AiProgressEvent;
 import com.mahaveer.examination.dto.AiDtos.ExplainQuestionResponse;
 import com.mahaveer.examination.dto.AiDtos.GenerateQuestionsRequest;
 import com.mahaveer.examination.dto.AiDtos.GeneratedMcqDraft;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Orchestrates AI question drafting and student solution explanations while enforcing platform rules.
@@ -57,7 +59,36 @@ public class AiWorkflowService {
      */
     @Transactional
     public GeneratedQuestionsResponse generateAndSaveDraftQuestions(GenerateQuestionsRequest req, AuthPrincipal principal) {
+        return generateAndSaveDraftQuestions(req, principal, event -> {});
+    }
+
+    /**
+     * Generates MCQ drafts with AI, reporting live progress at each stage.
+     */
+    @Transactional
+    public GeneratedQuestionsResponse generateAndSaveDraftQuestions(
+            GenerateQuestionsRequest req,
+            AuthPrincipal principal,
+            Consumer<AiProgressEvent> onProgress
+    ) {
+        int requestedCount = req.count() != null ? req.count() : 3;
+        onProgress.accept(new AiProgressEvent(
+                "PREPARING",
+                "Validating subject and curriculum context...",
+                0,
+                requestedCount,
+                List.of()
+        ));
+
         SubjectEntity subject = subjectCatalogService.requireActive(req.subjectId(), null);
+        onProgress.accept(new AiProgressEvent(
+                "GENERATING",
+                "Generating " + requestedCount + " " + req.difficulty().trim() + " MCQs for " + req.topic().trim() + "...",
+                0,
+                requestedCount,
+                List.of()
+        ));
+
         var batch = aiTextGenerator.generateMcqs(subject.getName(), req);
 
         String classLevel = req.classLevel() != null && !req.classLevel().isBlank()
@@ -72,6 +103,7 @@ public class AiWorkflowService {
 
         List<Long> ids = new ArrayList<>();
         List<String> codes = new ArrayList<>();
+        int totalGenerated = batch.questions().size();
         for (GeneratedMcqDraft draft : batch.questions()) {
             String code = "MCQ-AI-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
             String correct = normalizeOption(draft.correctOption());
@@ -104,6 +136,13 @@ public class AiWorkflowService {
             QuestionEntity saved = questionBankService.createQuestion(createReq, principal);
             ids.add(saved.getId());
             codes.add(saved.getCode());
+            onProgress.accept(new AiProgressEvent(
+                    "SAVING",
+                    "Saved draft " + codes.size() + " of " + totalGenerated + " (" + saved.getCode() + ")",
+                    codes.size(),
+                    totalGenerated,
+                    List.copyOf(codes)
+            ));
         }
 
         auditLogRepository.save(AuditLogEntity.builder()
@@ -113,6 +152,14 @@ public class AiWorkflowService {
                 .scope("Content QA")
                 .detail("Generated " + ids.size() + " DRAFT MCQs for " + subject.getName() + " / " + req.topic())
                 .build());
+
+        onProgress.accept(new AiProgressEvent(
+                "DONE",
+                "Generated " + ids.size() + " draft MCQs for QA review.",
+                ids.size(),
+                totalGenerated,
+                List.copyOf(codes)
+        ));
 
         return new GeneratedQuestionsResponse(ids.size(), ids, codes);
     }

@@ -1,6 +1,7 @@
 package com.mahaveer.examination.controller;
 
 import com.mahaveer.examination.ai.AiWorkflowService;
+import com.mahaveer.examination.dto.AiDtos.AiProgressEvent;
 import com.mahaveer.examination.dto.AiDtos.AiStatusResponse;
 import com.mahaveer.examination.dto.AiDtos.ExplainQuestionRequest;
 import com.mahaveer.examination.dto.AiDtos.ExplainQuestionResponse;
@@ -10,6 +11,7 @@ import com.mahaveer.examination.security.AuthPrincipal;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +21,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * REST endpoints for AI-assisted question drafting and student explanations.
@@ -44,6 +51,37 @@ public class AiController {
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
         return aiWorkflowService.generateAndSaveDraftQuestions(request, principal);
+    }
+
+    @PostMapping(value = "/questions/generate-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    public SseEmitter generateQuestionsStream(
+            @Valid @RequestBody GenerateQuestionsRequest request,
+            @AuthenticationPrincipal AuthPrincipal principal
+    ) {
+        SseEmitter emitter = new SseEmitter(180_000L);
+        CompletableFuture.runAsync(() -> {
+            try {
+                aiWorkflowService.generateAndSaveDraftQuestions(request, principal, event -> {
+                    try {
+                        emitter.send(SseEmitter.event().name("progress").data(event));
+                    } catch (IOException ignored) {
+                        // Client disconnected.
+                    }
+                });
+                emitter.complete();
+            } catch (Exception ex) {
+                try {
+                    String message = ex.getMessage() != null ? ex.getMessage() : "AI generation failed";
+                    emitter.send(SseEmitter.event().name("error")
+                            .data(new AiProgressEvent("ERROR", message, 0, 0, List.of())));
+                } catch (IOException ignored) {
+                    // Client disconnected.
+                }
+                emitter.complete();
+            }
+        });
+        return emitter;
     }
 
     @PostMapping("/questions/{questionId}/explain")

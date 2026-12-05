@@ -54,4 +54,13 @@ public final class AiDtos {
 
     public record GeneratedQuestionsResponse(int createdCount, List<Long> questionIds, List<String> codes) {
     }
+
+    public record AiProgressEvent(
+            String stage,
+            String message,
+            int completed,
+            int total,
+            List<String> codes
+    ) {
+    }
 }
