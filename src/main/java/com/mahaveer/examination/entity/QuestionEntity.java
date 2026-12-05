@@ -70,6 +70,9 @@ public class QuestionEntity {
     @Column(name = "created_by_user_id")
     private Long createdByUserId;
 
+    @Column(name = "owner_institute_id")
+    private Long ownerInstituteId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     @Builder.Default
     private Instant createdAt = Instant.now();

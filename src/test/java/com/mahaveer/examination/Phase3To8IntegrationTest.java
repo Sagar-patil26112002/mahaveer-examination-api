@@ -142,8 +142,11 @@ class Phase3To8IntegrationTest {
         mockMvc.perform(put(base + "/invoices/2027-01").header("Authorization", admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.amountInr").value(1300.02));
 
-        jdbc.update("INSERT INTO subjects(name) VALUES (?)", "AI Pilot subject");
-        Long subject = jdbc.queryForObject("SELECT id FROM subjects WHERE name = ?", Long.class, "AI Pilot subject");
+        var localSubject = mockMvc.perform(post("/api/v1/subjects/institute/" + institute)
+                        .header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"AI Pilot subject\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("AI Pilot subject")).andReturn();
+        long subject = JsonMapper.builder().build().readTree(localSubject.getResponse().getContentAsString()).path("id").asLong();
         String prompt = """
                 {"subjectId":%d,"chapter":"One","topic":"Two","difficulty":"Easy","count":1}
                 """.formatted(subject);
@@ -321,9 +324,29 @@ class Phase3To8IntegrationTest {
         mockMvc.perform(post("/api/v1/subjects").header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
                 .andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/v1/subjects").header("Authorization", "Bearer " + adminToken)
+        var platformSubject = mockMvc.perform(post("/api/v1/subjects").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
+                .andExpect(status().isCreated()).andReturn();
+        var subjectJson = JsonMapper.builder().build();
+        long platformSubjectId = subjectJson.readTree(platformSubject.getResponse().getContentAsString()).path("id").asLong();
+        String subjectsA = "/api/v1/subjects/institute/" + instAId;
+        String subjectsB = "/api/v1/subjects/institute/" + instBId;
+        var localSubject = mockMvc.perform(post(subjectsA).header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("Physics")).andReturn();
+        long localSubjectId = subjectJson.readTree(localSubject.getResponse().getContentAsString()).path("id").asLong();
+        mockMvc.perform(post(subjectsB).header("Authorization", "Bearer " + instBToken)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\"}"))
                 .andExpect(status().isCreated());
+        mockMvc.perform(post(subjectsA).header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"physics\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(subjectsA).header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(subjectsA).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/subjects").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id == " + localSubjectId + ")]").isEmpty());
         mockMvc.perform(patch("/api/v1/institutes/" + instAId + "/profile")
                         .header("Authorization", "Bearer " + instBToken).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Sankalp Academy\",\"city\":\"Mumbai\"}"))
@@ -350,16 +373,43 @@ class Phase3To8IntegrationTest {
                   "explanation": "$a = F/m = 20/4 = 5$."
                 }
                 """;
-        MvcResult qRes = mockMvc.perform(post("/api/v1/questions")
+        mockMvc.perform(post("/api/v1/questions").param("instituteId", instAId)
+                        .header("Authorization", "Bearer " + instAToken).contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload.replace("\"subjectName\": \"Physics\"", "\"subjectId\": " + platformSubjectId)))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/v1/questions").param("instituteId", instBId)
+                        .header("Authorization", "Bearer " + instBToken).contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload.replace("\"subjectName\": \"Physics\"", "\"subjectId\": " + localSubjectId)))
+                .andExpect(status().isBadRequest());
+        MvcResult qRes = mockMvc.perform(post("/api/v1/questions").param("instituteId", instAId)
                         .header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(qPayload))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.qaStatus").value("DRAFT"))
+                .andExpect(jsonPath("$.subjectId").value(localSubjectId))
                 .andReturn();
-        String qId = qRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+        String privateId = qRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
 
-        String questionById = "$[?(@.id == " + qId + ")]";
+        String questionById = "$[?(@.id == " + privateId + ")]";
+        String submitRoute = "/api/v1/questions/" + privateId + "/submit-for-review";
+        String instituteBank = "/api/v1/questions/institute/" + instAId;
+        String instituteStatus = instituteBank + "/" + privateId + "/status";
+        mockMvc.perform(get(instituteBank + "/review").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/questions").param("instituteId", instAId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload.replace("PHY-E2E-001", "PHY-PLATFORM-PRIVATE-001")))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/questions/mine").param("instituteId", instAId).header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == " + privateId + " && @.qaStatus == 'DRAFT')]").isNotEmpty());
+        mockMvc.perform(get("/api/v1/questions/mine").param("instituteId", instBId).header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(questionById).isEmpty());
+        mockMvc.perform(post(submitRoute).header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/questions").param("qaStatus", "DRAFT")
                         .header("Authorization", "Bearer " + instBToken))
                 .andExpect(status().isOk())
@@ -367,19 +417,64 @@ class Phase3To8IntegrationTest {
         mockMvc.perform(get("/api/v1/questions").param("qaStatus", "DRAFT")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath(questionById).isNotEmpty());
-        mockMvc.perform(patch("/api/v1/questions/" + qId + "/status")
+                .andExpect(jsonPath(questionById).isEmpty());
+        mockMvc.perform(patch("/api/v1/questions/" + privateId + "/status")
                         .header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"qaStatus\":\"PUBLISHED\"}"))
                 .andExpect(status().isForbidden());
 
-        mockMvc.perform(patch("/api/v1/questions/" + qId + "/status")
-                        .header("Authorization", "Bearer " + adminToken)
+        mockMvc.perform(post(submitRoute).header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post(submitRoute).header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(instituteBank + "/review")
+                        .header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(questionById).isNotEmpty());
+        mockMvc.perform(patch(instituteStatus)
+                        .header("Authorization", "Bearer " + instBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"qaStatus\":\"APPROVED\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(instituteStatus)
+                        .header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"qaStatus\":\"APPROVED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.qaStatus").value("APPROVED"));
+        mockMvc.perform(patch(instituteStatus)
+                        .header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"qaStatus\":\"PUBLISHED\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.qaStatus").value("PUBLISHED"));
+        mockMvc.perform(get("/api/v1/questions/mine").param("instituteId", instAId).header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == " + privateId + " && @.qaStatus == 'PUBLISHED')]").isNotEmpty());
+        mockMvc.perform(get("/api/v1/questions/institute/" + instBId)
+                        .header("Authorization", "Bearer " + instBToken))
+                .andExpect(status().isOk()).andExpect(jsonPath(questionById).isEmpty());
+        mockMvc.perform(post("/api/v1/tests").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"title":"Private question must stay private","examCode":"NEET","category":"Mock",
+                                "durationMinutes":30,"accessScope":"FREE_DEMO","questionIds":[%s]}
+                                """.formatted(privateId)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/tests").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"title":"Platform cannot reuse a private question","examCode":"NEET","category":"Mock",
+                                "durationMinutes":30,"accessScope":"INSTITUTE_ASSIGNED","ownerInstituteId":%s,"questionIds":[%s]}
+                                """.formatted(instAId, privateId)))
+                .andExpect(status().isForbidden());
+        var sharedQuestion = mockMvc.perform(post("/api/v1/questions").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(qPayload.replace("PHY-E2E-001", "PHY-SHARED-001")))
+                .andExpect(status().isCreated()).andReturn();
+        String qId = JsonMapper.builder().build().readTree(sharedQuestion.getResponse().getContentAsString()).path("id").asText();
+        mockMvc.perform(patch("/api/v1/questions/" + qId + "/status").header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"qaStatus\":\"PUBLISHED\"}"))
+                .andExpect(status().isOk());
 
         // 8. Create an EXTERNAL_PAID test and an INSTITUTE_ASSIGNED test
         MvcResult paidTestRes = mockMvc.perform(post("/api/v1/tests")
@@ -393,10 +488,16 @@ class Phase3To8IntegrationTest {
         MvcResult instTestRes = mockMvc.perform(post("/api/v1/tests")
                         .header("Authorization", "Bearer " + instAToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Sankalp Batch Test\",\"examCode\":\"NEET\",\"category\":\"Batch Test\",\"durationMinutes\":20,\"accessScope\":\"INSTITUTE_ASSIGNED\",\"ownerInstituteId\":" + instAId + ",\"questionIds\":[" + qId + "]}"))
+                        .content("""
+                                {"title":"Sankalp Batch Test","examCode":"NEET","category":"Batch Test","durationMinutes":20,
+                                "accessScope":"INSTITUTE_ASSIGNED","ownerInstituteId":%s,"questionIds":[%s,%s]}
+                                """.formatted(instAId, privateId, qId)))
                 .andExpect(status().isCreated())
                 .andReturn();
         String instTestId = instTestRes.getResponse().getContentAsString().split("\"id\":")[1].split(",")[0];
+        mockMvc.perform(get("/api/v1/tests").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == " + instTestId + ")]").isEmpty());
 
         String assignment = "{\"testId\":" + instTestId + ",\"batchId\":" + batchId + "}";
         mockMvc.perform(post("/api/v1/institutes/" + instAId + "/assignments")
@@ -458,7 +559,19 @@ class Phase3To8IntegrationTest {
         long teacherId = JsonMapper.builder().build()
                 .readTree(facultyResult.getResponse().getContentAsString()).path("userId").asLong();
         String teacherToken = login("assigned.teacher@sankalp.in", "Teacher@2026");
-        mockMvc.perform(get("/api/v1/questions").param("qaStatus", "PUBLISHED")
+        mockMvc.perform(get(subjectsA).header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].name").value("Physics"));
+        mockMvc.perform(post(subjectsA).header("Authorization", "Bearer " + teacherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Faculty subject\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(subjectsA + "/" + localSubjectId).header("Authorization", "Bearer " + instAToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Physics\",\"active\":false}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(subjectsA).header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mockMvc.perform(get(subjectsA).param("manage", "true").header("Authorization", "Bearer " + instAToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].active").value(false));
+        mockMvc.perform(get(instituteBank)
                         .header("Authorization", "Bearer " + teacherToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath(questionById).isNotEmpty());
@@ -882,21 +995,34 @@ class Phase3To8IntegrationTest {
         String batchStudentToken = login("amit.j@student.in", "Pass@123");
         var batchStart = mockMvc.perform(post("/api/v1/exams/tests/" + instTestId + "/start")
                         .header("X-Exam-Editor", editor).header("Authorization", "Bearer " + batchStudentToken))
-                .andExpect(status().isOk()).andReturn();
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions[0].subject").value("Physics"))
+                .andExpect(jsonPath("$.questions[0].subjectId").value(localSubjectId))
+                .andExpect(jsonPath("$.questions[0].instituteSubject").value(true))
+                .andExpect(jsonPath("$.questions[1].subject").value("Physics"))
+                .andExpect(jsonPath("$.questions[1].subjectId").value(platformSubjectId))
+                .andExpect(jsonPath("$.questions[1].instituteSubject").value(false))
+                .andReturn();
         long batchAttemptId = json.readTree(batchStart.getResponse().getContentAsString()).path("attemptId").asLong();
         mockMvc.perform(post("/api/v1/exams/attempts/" + batchAttemptId + "/submit").header("X-Exam-Editor", editor)
                         .header("Authorization", "Bearer " + batchStudentToken).contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"answers":[{"questionId":%s,"selectedOption":"B"}]}
-                                """.formatted(qId)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.correctCount").value(1));
+                                {"answers":[{"questionId":%s,"selectedOption":"B"},{"questionId":%s,"selectedOption":"B"}]}
+                                """.formatted(privateId, qId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.correctCount").value(2));
         mockMvc.perform(get("/api/v1/exams/attempt-review").param("instituteId", instAId)
                         .header("Authorization", "Bearer " + instAToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.attempts[0].id").value(batchAttemptId))
                 .andExpect(jsonPath("$.attempts[0].batchId").value(Long.parseLong(batchId)))
-                .andExpect(jsonPath("$.attempts[0].correctCount").value(1))
-                .andExpect(jsonPath("$.topics[0].answered").value(1));
+                .andExpect(jsonPath("$.attempts[0].correctCount").value(2))
+                .andExpect(jsonPath("$.topics.length()").value(2))
+                .andExpect(jsonPath("$.topics[?(@.subjectId == " + localSubjectId + " && @.answered == 1)]").isNotEmpty())
+                .andExpect(jsonPath("$.topics[?(@.subjectId == " + platformSubjectId + " && @.answered == 1)]").isNotEmpty());
+        mockMvc.perform(get("/api/v1/exams/attempt-review").param("instituteId", instAId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.topics[?(@.subjectId == " + localSubjectId + ")]").isEmpty());
         mockMvc.perform(get("/api/v1/exams/attempt-review").param("instituteId", instAId)
                         .header("Authorization", "Bearer " + instBToken))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.topics.length()").value(0));

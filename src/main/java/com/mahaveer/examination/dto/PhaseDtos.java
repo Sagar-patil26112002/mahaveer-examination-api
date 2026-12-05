@@ -144,6 +144,8 @@ public class PhaseDtos {
             String code,
             String stem,
             String subject,
+            Long subjectId,
+            boolean instituteSubject,
             String chapter,
             String difficulty,
             String pyqTag,
@@ -165,7 +167,7 @@ public class PhaseDtos {
 
     public record ExamActivityResult(int strictViolations, boolean endedByViolationLimit) {}
 
-    public record TopicAccuracy(String subject, String topic, int correct, int answered) {}
+    public record TopicAccuracy(Long subjectId, String subject, boolean instituteSubject, String topic, int correct, int answered) {}
 
     public record StaffAttemptReport(List<StaffAttemptRow> attempts, List<TopicAccuracy> topics, boolean limited) {}
 

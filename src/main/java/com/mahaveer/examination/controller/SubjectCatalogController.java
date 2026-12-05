@@ -32,6 +32,29 @@ public class SubjectCatalogController {
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
     public List<SubjectEntity> manage() { return catalog.list(true); }
 
+    @GetMapping("/institute/{instituteId}")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    public List<SubjectEntity> listInstitute(@PathVariable Long instituteId,
+            @RequestParam(defaultValue = "false") boolean manage,
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return catalog.listInstituteSubjects(instituteId, manage, principal);
+    }
+
+    @PostMapping("/institute/{instituteId}")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public SubjectEntity createInstitute(@PathVariable Long instituteId, @Valid @RequestBody SubjectName request,
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return catalog.saveInstituteSubject(instituteId, null, request.name(), true, principal);
+    }
+
+    @PatchMapping("/institute/{instituteId}/{id}")
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public SubjectEntity updateInstitute(@PathVariable Long instituteId, @PathVariable Long id,
+            @Valid @RequestBody SubjectUpdate request, @AuthenticationPrincipal AuthPrincipal principal) {
+        return catalog.saveInstituteSubject(instituteId, id, request.name(), request.active(), principal);
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")

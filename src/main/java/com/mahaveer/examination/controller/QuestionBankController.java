@@ -33,6 +33,41 @@ public class QuestionBankController {
         return service.listQuestionsFull(qaStatus, false, includeUnpublished);
     }
 
+    @GetMapping("/mine")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    public List<Map<String, Object>> listMyQuestions(@RequestParam(required = false) Long instituteId,
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listMyQuestions(principal, instituteId);
+    }
+
+    @GetMapping("/institute/{instituteId}")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    public List<Map<String, Object>> listInstituteQuestions(@PathVariable Long instituteId,
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listInstituteQuestions(instituteId, principal, false);
+    }
+
+    @GetMapping("/institute/{instituteId}/review")
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public List<Map<String, Object>> listInstituteReview(@PathVariable Long instituteId,
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.listInstituteQuestions(instituteId, principal, true);
+    }
+
+    @PatchMapping("/institute/{instituteId}/{id}/status")
+    @PreAuthorize("hasRole('INSTITUTE_ADMIN')")
+    public QuestionEntity updateInstituteStatus(@PathVariable Long instituteId, @PathVariable Long id,
+            @Valid @RequestBody UpdateQaStatusRequest request, @AuthenticationPrincipal AuthPrincipal principal) {
+        return service.updateInstituteQaStatus(instituteId, id, request.qaStatus(), principal);
+    }
+
+    @PostMapping("/{id}/submit-for-review")
+    @PreAuthorize("hasAnyRole('INSTITUTE_ADMIN', 'INSTITUTE_TEACHER')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void submitForReview(@PathVariable Long id, @AuthenticationPrincipal AuthPrincipal principal) {
+        service.submitForReview(id, principal);
+    }
+
     @GetMapping("/practice")
     @PreAuthorize("hasAnyRole('EXTERNAL_STUDENT', 'INSTITUTE_STUDENT')")
     public List<Map<String, Object>> listPracticeQuestions() {
@@ -64,9 +99,10 @@ public class QuestionBankController {
     @PreAuthorize("hasAnyRole('PLATFORM_ADMIN', 'INSTITUTE_TEACHER', 'INSTITUTE_ADMIN')")
     public QuestionEntity createQuestion(
             @Valid @RequestBody CreateQuestionRequest request,
+            @RequestParam(required = false) Long instituteId,
             @AuthenticationPrincipal AuthPrincipal principal
     ) {
-        return service.createQuestion(request, principal);
+        return service.createQuestion(request, principal, instituteId);
     }
 
     @PatchMapping("/{id}/status")

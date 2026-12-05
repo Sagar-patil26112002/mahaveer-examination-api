@@ -92,6 +92,9 @@ public class AiWorkflowService {
             Consumer<AiProgressEvent> onProgress
     ) {
         Route route = null;
+        if (instituteId != null && Boolean.TRUE.equals(req.practiceOnly())) {
+            throw new IllegalArgumentException("Institute questions are available for institute tests only");
+        }
         boolean managed = false;
         String fingerprint = null;
         if (principal.role() == RoleType.PLATFORM_ADMIN) {
@@ -122,7 +125,7 @@ public class AiWorkflowService {
                 List.of()
         ));
 
-        SubjectEntity subject = subjectCatalogService.requireActive(req.subjectId(), null);
+        SubjectEntity subject = subjectCatalogService.requireActive(req.subjectId(), null, instituteId);
         if (managed) {
             if (requestId == null) throw new IllegalArgumentException("A request reference is required to use AI credits");
             if (!isConfigured()) throw new IllegalStateException("Mahaveer AI provider is unavailable");
@@ -144,7 +147,7 @@ public class AiWorkflowService {
                 : route.provider().generate(route.connection(), subject.getName(), req, recordUsage);
 
         return new TransactionTemplate(transactionManager).execute(status ->
-                saveDrafts(req, principal, onProgress, subject, batch));
+                saveDrafts(req, principal, instituteId, onProgress, subject, batch));
     }
 
     private GeneratedQuestionsResponse generateWithCredits(GenerateQuestionsRequest req, AuthPrincipal principal,
@@ -161,7 +164,7 @@ public class AiWorkflowService {
                 throw new IllegalStateException("AI returned a different number of questions. Your credits were released.");
             }
             return new TransactionTemplate(transactionManager).execute(status -> {
-                var result = saveDrafts(req, principal, onProgress, subject, batch);
+                var result = saveDrafts(req, principal, instituteId, onProgress, subject, batch);
                 credits.complete(instituteId, requestId, result);
                 return result;
             });
@@ -177,6 +180,7 @@ public class AiWorkflowService {
     }
 
     private GeneratedQuestionsResponse saveDrafts(GenerateQuestionsRequest req, AuthPrincipal principal,
+                                                  Long instituteId,
                                                   Consumer<AiProgressEvent> onProgress, SubjectEntity subject,
                                                   GeneratedMcqBatch batch) {
         String classLevel = req.classLevel() != null && !req.classLevel().isBlank()
@@ -221,7 +225,7 @@ public class AiWorkflowService {
                             : "Review solution steps before publishing.",
                     mappings
             );
-            QuestionEntity saved = questionBankService.createQuestion(createReq, principal);
+            QuestionEntity saved = questionBankService.createQuestion(createReq, principal, instituteId);
             ids.add(saved.getId());
             codes.add(saved.getCode());
             onProgress.accept(new AiProgressEvent(
@@ -287,7 +291,7 @@ public class AiWorkflowService {
     }
 
     private boolean canStudentViewExplanation(QuestionEntity question, Long userId) {
-        if (question.isPracticeOnly() && "PUBLISHED".equals(question.getQaStatus())) {
+        if (question.getOwnerInstituteId() == null && question.isPracticeOnly() && "PUBLISHED".equals(question.getQaStatus())) {
             return true;
         }
         Instant now = Instant.now();

@@ -112,7 +112,9 @@ public class ExamEngineService {
 
     private List<ExamAssignmentEntity> assignmentsForCatalog(TestEntity test, RoleType role,
             List<InstituteEnrollmentEntity> enrollments, Set<Long> staffInstitutes) {
-        if (role == RoleType.PLATFORM_ADMIN) return assignmentRepository.findByTestId(test.getId());
+        if (role == RoleType.PLATFORM_ADMIN) {
+            return test.getOwnerInstituteId() == null ? assignmentRepository.findByTestId(test.getId()) : null;
+        }
 
         String scope = test.getAccessScope();
         Long owner = test.getOwnerInstituteId();
@@ -186,7 +188,7 @@ public class ExamEngineService {
             attempts = attemptRepository.findStaffAttempts(institutes, teacher, batches, page);
         }
         List<StaffAttemptRow> rows = new ArrayList<>();
-        record TopicKey(String subject, String topic) {}
+        record TopicKey(SubjectLabel subject, String topic) {}
         Map<TopicKey, int[]> totals = new LinkedHashMap<>();
         for (TestAttemptEntity attempt : attempts.stream().limit(limit).toList()) {
             TestEntity test = testRepository.findById(attempt.getTestId()).orElseThrow();
@@ -204,16 +206,23 @@ public class ExamEngineService {
             if (submitted) {
                 for (StudentAnswerEntity answer : answerRepository.findByAttemptId(attempt.getId())) {
                     if (answer.getSelectedOption() == null) continue;
-                    questionRepository.findById(answer.getQuestionId()).ifPresent(question -> {
-                        int[] count = totals.computeIfAbsent(new TopicKey(subjectName(question), question.getTopic()), key -> new int[2]);
-                        count[1]++;
-                        if (answer.getSelectedOption().equals(displayedCorrectOption(test, attempt, question))) count[0]++;
-                    });
+                    questionRepository.findById(answer.getQuestionId())
+                            .filter(question -> question.getOwnerInstituteId() == null
+                                    || (principal.role() != RoleType.PLATFORM_ADMIN
+                                    && Objects.equals(question.getOwnerInstituteId(), test.getOwnerInstituteId())))
+                            .ifPresent(question -> {
+                                int[] count = totals.computeIfAbsent(new TopicKey(subjectLabel(question), question.getTopic()), key -> new int[2]);
+                                count[1]++;
+                                if (answer.getSelectedOption().equals(displayedCorrectOption(test, attempt, question))) count[0]++;
+                            });
                 }
             }
         }
-        var topics = totals.entrySet().stream().map(entry -> new TopicAccuracy(
-                entry.getKey().subject(), entry.getKey().topic(), entry.getValue()[0], entry.getValue()[1])).toList();
+        var topics = totals.entrySet().stream().map(entry -> {
+            var subject = entry.getKey().subject();
+            return new TopicAccuracy(subject.id(), subject.name(), subject.instituteSubject(),
+                    entry.getKey().topic(), entry.getValue()[0], entry.getValue()[1]);
+        }).toList();
         return new StaffAttemptReport(rows, topics, attempts.size() > limit);
     }
 
@@ -250,7 +259,10 @@ public class ExamEngineService {
                 if (showSolutions) questionRepository.findById(ans.getQuestionId()).ifPresent(question -> {
                     Map<String, Object> review = new LinkedHashMap<>();
                     review.put("id", question.getId());
-                    review.put("subject", subjectName(question));
+                    SubjectLabel subject = subjectLabel(question);
+                    review.put("subject", subject.name());
+                    review.put("subjectId", subject.id());
+                    review.put("instituteSubject", subject.instituteSubject());
                     review.put("chapter", question.getChapter());
                     review.put("stem", question.getStem());
                     review.put("topic", question.getTopic());
@@ -280,8 +292,12 @@ public class ExamEngineService {
         return out;
     }
 
-    private String subjectName(QuestionEntity question) {
-        return subjectRepository.findById(question.getSubjectId()).map(SubjectEntity::getName).orElse("General");
+    private record SubjectLabel(Long id, String name, boolean instituteSubject) {}
+
+    private SubjectLabel subjectLabel(QuestionEntity question) {
+        return subjectRepository.findById(question.getSubjectId())
+                .map(subject -> new SubjectLabel(subject.getId(), subject.getName(), subject.getOwnerInstituteId() != null))
+                .orElseGet(() -> new SubjectLabel(question.getSubjectId(), "General", false));
     }
 
     private boolean released(Instant releaseAt) {
@@ -315,6 +331,11 @@ public class ExamEngineService {
         if (questions.size() != req.questionIds().size()
                 || questions.stream().anyMatch(q -> q.isPracticeOnly() || !"PUBLISHED".equals(q.getQaStatus()))) {
             throw new IllegalArgumentException("Select distinct published exam questions");
+        }
+        if (questions.stream().anyMatch(q -> q.getOwnerInstituteId() != null
+                && (principal.role() == RoleType.PLATFORM_ADMIN || !"INSTITUTE_ASSIGNED".equals(scope)
+                    || !q.getOwnerInstituteId().equals(req.ownerInstituteId())))) {
+            throw new AccessDeniedException("Private questions can only be used in tests owned by their institute");
         }
         var mappings = questionMappings.findByQuestionIdIn(req.questionIds()).stream()
                 .collect(Collectors.groupingBy(QuestionMappingEntity::getQuestionId));
@@ -487,7 +508,9 @@ public class ExamEngineService {
             QuestionEntity q = questionRepository.findById(tq.getQuestionId()).orElseThrow();
             Map<String, String> opts = new LinkedHashMap<>();
             displayedOptions(test, attempt, q).forEach((key, option) -> opts.put(key, option.getOptionText()));
-            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), subjectName(q), q.getChapter(), q.getDifficulty(), q.getPyqTag(), opts));
+            SubjectLabel subject = subjectLabel(q);
+            payloads.add(new QuestionPayload(q.getId(), q.getCode(), q.getStem(), subject.name(),
+                    subject.id(), subject.instituteSubject(), q.getChapter(), q.getDifficulty(), q.getPyqTag(), opts));
         }
 
         return new StartAttemptResponse(attempt.getId(), test.getId(), test.getTitle(),
